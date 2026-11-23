@@ -9,13 +9,20 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 {
 	internal ProceduralHeadWoundGeometry.UnionScratch Union;
 	internal double LastSinglesMs, LastSkinMs, LastCanalsMs;
-	private static void Copy<T>(List<T> target, List<T> source) { target.Clear(); target.AddRange(source); }
+	/// <summary>Replaces <paramref name="target"/> with <paramref name="source"/>; a populated copy reserves <paramref name="headroom"/> spare slots in the same single allocation, an empty one allocates nothing.</summary>
+	private static void Copy<T>(List<T> target, List<T> source, int headroom = 0)
+	{
+		target.Clear();
+		if (source.Count == 0) return;
+		Reserve(target, source.Count + headroom);
+		target.AddRange(source);
+	}
 	internal void CopySource(ProceduralHeadWoundWorkspace source, bool filtered = false)
 	{
-		Copy(SourceVertices, source.SourceVertices); Copy(SourceNormals, source.SourceNormals);
-		Copy(SourceTangents, source.SourceTangents); Copy(SourceColors, source.SourceColors);
-		Copy(SourceBoneWeights, source.SourceBoneWeights);
-		for (int i = 0; i < SourceUvs.Length; i++) Copy(SourceUvs[i], source.SourceUvs[i]);
+		Copy(SourceVertices, source.SourceVertices, VertexHeadroom); Copy(SourceNormals, source.SourceNormals, VertexHeadroom);
+		Copy(SourceTangents, source.SourceTangents, VertexHeadroom); Copy(SourceColors, source.SourceColors, VertexHeadroom);
+		Copy(SourceBoneWeights, source.SourceBoneWeights, VertexHeadroom);
+		for (int i = 0; i < SourceUvs.Length; i++) Copy(SourceUvs[i], source.SourceUvs[i], VertexHeadroom);
 		BaseVertexCount = SourceVertices.Count;
 		EnsureSubmeshCapacity(source.SubMeshCount);
 		for (int i = 0; i < SubMeshCount; i++) Copy(_sourceSubmeshes[i], filtered ? source._filteredSubmeshes[i] : source._sourceSubmeshes[i]);
@@ -36,10 +43,13 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 
 	internal void ImportCavity(ProceduralHeadWoundWorkspace source)
 	{
-		Copy(SourceVertices, source.CavityVertices); Copy(SourceNormals, source.CavityNormals);
-		Copy(SourceTangents, source.CavityTangents); Copy(SourceColors, source.CavityColors);
+		// The canal is clipped afterwards and may add vertices, so leave one doubling of room instead of a full list.
+		int headroom = source.CavityVertices.Count;
+		Copy(SourceVertices, source.CavityVertices, headroom); Copy(SourceNormals, source.CavityNormals, headroom);
+		Copy(SourceTangents, source.CavityTangents, headroom); Copy(SourceColors, source.CavityColors, headroom);
 		SourceBoneWeights.Clear();
 		foreach (var uv in SourceUvs) uv.Clear();
+		if (source.CavityUvs.Count > 0) Reserve(SourceUvs[0], source.CavityUvs.Count + headroom);
 		foreach (Vector2 uv in source.CavityUvs) SourceUvs[0].Add(new Vector4(uv.x, uv.y, 0, 0));
 		BaseVertexCount = SourceVertices.Count;
 		EnsureSubmeshCapacity(1); Copy(_sourceSubmeshes[0], source.CavityTriangles);
@@ -69,13 +79,10 @@ internal static partial class ProceduralHeadWoundGeometry
 	internal const int MaximumCombinedVertices = 16384;
 	internal sealed class UnionScratch
 	{
-		internal readonly ProceduralHeadWoundWorkspace UnionOriginal = new ProceduralHeadWoundWorkspace();
 		internal readonly ProceduralHeadWoundWorkspace UnionCavity = new ProceduralHeadWoundWorkspace();
-		internal readonly ProceduralHeadWoundWorkspace[] UnionSingles =
-		{
-			new ProceduralHeadWoundWorkspace(), new ProceduralHeadWoundWorkspace(),
-			new ProceduralHeadWoundWorkspace(), new ProceduralHeadWoundWorkspace()
-		};
+		internal readonly ProceduralHeadWoundWorkspace[] UnionSingles = new ProceduralHeadWoundWorkspace[4];
+		/// <summary>Returns the single-wound workspace for <paramref name="index"/>, creating it on first use and keeping it for reuse.</summary>
+		internal ProceduralHeadWoundWorkspace GetSingle(int index) => UnionSingles[index] ?? (UnionSingles[index] = new ProceduralHeadWoundWorkspace());
 		internal readonly WoundProfile[] UnionProfiles = new WoundProfile[4];
 		internal readonly WoundProfile[] OtherProfiles = new WoundProfile[3];
 		internal readonly int[] VertexOffsets = new int[4];
@@ -94,18 +101,20 @@ internal static partial class ProceduralHeadWoundGeometry
 		if (descriptors.Count == 1) return TryGenerate(workspace, descriptors[0], out metrics, out failure);
 		var scratch = workspace.Union ?? (workspace.Union = new UnionScratch());
 		var timer = Stopwatch.StartNew();
-		scratch.UnionOriginal.CopySource(workspace);
 		int originalCount = workspace.SourceVertices.Count;
 		for (int i = 0; i < descriptors.Count; i++)
 		{
-			var single = scratch.UnionSingles[i]; single.CopySource(scratch.UnionOriginal);
+			// The workspace is not modified until its generated vertices are appended below, so singles copy it directly.
+			var single = scratch.GetSingle(i); single.CopySource(workspace);
 			if (!TryGenerate(single, descriptors[i], out metrics, out failure)) { failure = $"wound {i + 1}: {failure}"; return false; }
 			Vector3 delta = descriptors[i].Exit - descriptors[i].Entry;
 			scratch.UnionProfiles[i] = BuildProfile(single, descriptors[i], delta.normalized, delta.magnitude);
 		}
 
 		workspace.LastSinglesMs = timer.Elapsed.TotalMilliseconds; timer.Restart();
-		workspace.CopySource(scratch.UnionOriginal);
+		int appendedVertices = 0;
+		for (int i = 0; i < descriptors.Count; i++) appendedVertices += scratch.UnionSingles[i].SourceVertices.Count - originalCount;
+		workspace.ReserveVertexCapacity(originalCount + appendedVertices + ProceduralHeadWoundWorkspace.UnionVertexHeadroom);
 		for (int i = 0; i < descriptors.Count; i++)
 		{
 			scratch.VertexOffsets[i] = workspace.SourceVertices.Count - originalCount;
@@ -116,7 +125,7 @@ internal static partial class ProceduralHeadWoundGeometry
 		workspace.GeneratedVertexLimit = MaximumCombinedVertices - (workspace.SourceVertices.Count - originalCount);
 		for (int submesh = 0; submesh < workspace.SubMeshCount; submesh++)
 		{
-			var source = scratch.UnionOriginal.GetSourceSubmesh(submesh);
+			var source = workspace.GetSourceSubmesh(submesh);
 			var filtered = workspace.GetMutableFilteredSubmesh(submesh);
 			for (int triangle = 0; triangle < source.Count / 3; triangle++)
 			{

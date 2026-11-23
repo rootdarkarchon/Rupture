@@ -220,28 +220,27 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 {
 	private List<int>[] _sourceSubmeshes = Array.Empty<List<int>>();
 	private List<int>[] _filteredSubmeshes = Array.Empty<List<int>>();
-	private List<byte>[] _removedTriangles = Array.Empty<List<byte>>();
 	private int[] _vertexMarks = Array.Empty<int>();
 	private int _markGeneration = 1;
-	private readonly Dictionary<ulong, int> _midpointVertices = new Dictionary<ulong, int>(2048);
+	private readonly Dictionary<ulong, int> _midpointVertices = new Dictionary<ulong, int>();
 	internal readonly Dictionary<int, bool> InsideVertices = new Dictionary<int, bool>();
 	internal void ResetClipCaches() { InsideVertices.Clear(); _intersectionVertices.Clear(); }
 	internal bool TryGetIntersectionVertex(int a, int b, out int index) => _intersectionVertices.TryGetValue(((ulong)(uint)Math.Min(a, b) << 32) | (uint)Math.Max(a, b), out index);
-	private readonly Dictionary<ulong, int> _intersectionVertices = new Dictionary<ulong, int>(1024);
-	private readonly Dictionary<ulong, int> _cutBoundaryEdgeLookup = new Dictionary<ulong, int>(1024);
-	private readonly Dictionary<int, List<int>> _cutBoundaryAdjacency = new Dictionary<int, List<int>>(1024);
-	private readonly List<List<int>> _cutBoundaryAdjacencyPool = new List<List<int>>(1024);
+	private readonly Dictionary<ulong, int> _intersectionVertices = new Dictionary<ulong, int>();
+	private readonly Dictionary<ulong, int> _cutBoundaryEdgeLookup = new Dictionary<ulong, int>();
+	private readonly Dictionary<int, List<int>> _cutBoundaryAdjacency = new Dictionary<int, List<int>>();
+	private readonly List<List<int>> _cutBoundaryAdjacencyPool = new List<List<int>>();
 	private readonly HashSet<int> _visitedCutBoundaryEdges = new HashSet<int>();
 	private readonly Dictionary<BoundaryVertexKey, int> _canonicalBoundaryVertices =
-		new Dictionary<BoundaryVertexKey, int>(1024);
+		new Dictionary<BoundaryVertexKey, int>();
 	private readonly HashSet<ulong> _canonicalCutBoundaryEdges = new HashSet<ulong>();
 	private readonly List<WoundBoundaryComponent> _boundaryComponentPool = new List<WoundBoundaryComponent>(16);
 	internal readonly HashSet<int> CutBoundaryVertices = new HashSet<int>();
-	internal readonly List<CutBoundaryEdge> CutBoundaryEdges = new List<CutBoundaryEdge>(1024);
+	internal readonly List<CutBoundaryEdge> CutBoundaryEdges = new List<CutBoundaryEdge>();
 	internal readonly List<WoundBoundaryComponent> BoundaryComponents = new List<WoundBoundaryComponent>(16);
 	internal readonly List<WoundCanalBoundaryAttachment> CanalBoundaryAttachments =
 		new List<WoundCanalBoundaryAttachment>(16);
-	internal readonly List<int> BoundaryTraversalEdges = new List<int>(1024);
+	internal readonly List<int> BoundaryTraversalEdges = new List<int>();
 	internal readonly HashSet<int> BoundaryTraversalVertices = new HashSet<int>();
 	internal readonly List<int> BoundaryOpenEndpoints = new List<int>(128);
 	internal Dictionary<int, List<int>> CutBoundaryAdjacency => _cutBoundaryAdjacency;
@@ -249,18 +248,18 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 	internal readonly List<int> EntryCutBoundaryVertices = new List<int>(128);
 	internal readonly List<int> ExitCutBoundaryVertices = new List<int>(128);
 
-	internal readonly List<Vector3> SourceVertices = new List<Vector3>(2048);
-	internal readonly List<Vector3> SourceNormals = new List<Vector3>(2048);
-	internal readonly List<Vector4> SourceTangents = new List<Vector4>(2048);
-	internal readonly List<Color> SourceColors = new List<Color>(2048);
-	internal readonly List<BoneWeight> SourceBoneWeights = new List<BoneWeight>(2048);
+	internal readonly List<Vector3> SourceVertices = new List<Vector3>();
+	internal readonly List<Vector3> SourceNormals = new List<Vector3>();
+	internal readonly List<Vector4> SourceTangents = new List<Vector4>();
+	internal readonly List<Color> SourceColors = new List<Color>();
+	internal readonly List<BoneWeight> SourceBoneWeights = new List<BoneWeight>();
 	private readonly int[] _blendBoneIndices = new int[12];
 	private readonly float[] _blendBoneWeights = new float[12];
 	private int _blendBoneCount;
 	internal readonly List<Vector4>[] SourceUvs =
 	{
-		new List<Vector4>(2048), new List<Vector4>(2048), new List<Vector4>(2048), new List<Vector4>(2048),
-		new List<Vector4>(2048), new List<Vector4>(2048), new List<Vector4>(2048), new List<Vector4>(2048)
+		new List<Vector4>(), new List<Vector4>(), new List<Vector4>(), new List<Vector4>(),
+		new List<Vector4>(), new List<Vector4>(), new List<Vector4>(), new List<Vector4>()
 	};
 	internal readonly List<Vector3> CavityVertices = new List<Vector3>(256);
 	internal readonly List<Vector3> CavityNormals = new List<Vector3>(256);
@@ -272,8 +271,8 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 	internal readonly float[] RingMinimum = new float[ProceduralHeadWoundGeometry.AxialRingCount];
 	internal readonly float[] RingMaximum = new float[ProceduralHeadWoundGeometry.AxialRingCount];
 	internal readonly float[] RingRadii = new float[ProceduralHeadWoundGeometry.AxialRingCount * ProceduralHeadWoundGeometry.AngularSegmentCount];
-	internal readonly List<RimSurfaceCandidate> EntryRimSurfaceCandidates = new List<RimSurfaceCandidate>(1024);
-	internal readonly List<RimSurfaceCandidate> ExitRimSurfaceCandidates = new List<RimSurfaceCandidate>(1024);
+	internal readonly List<RimSurfaceCandidate> EntryRimSurfaceCandidates = new List<RimSurfaceCandidate>();
+	internal readonly List<RimSurfaceCandidate> ExitRimSurfaceCandidates = new List<RimSurfaceCandidate>();
 	internal readonly float[] EntryRimSurfaceOffsets = new float[ProceduralHeadWoundGeometry.RimSurfaceSampleCount];
 	internal readonly float[] ExitRimSurfaceOffsets = new float[ProceduralHeadWoundGeometry.RimSurfaceSampleCount];
 	internal readonly Vector3[] EntryRimSurfaceNormals = new Vector3[ProceduralHeadWoundGeometry.RimSurfaceSampleCount];
@@ -315,12 +314,48 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 	internal readonly List<List<int>> FragmentStarts = new List<List<int>>();
 	internal int GeneratedVertexLimit = ProceduralHeadWoundGeometry.MaximumGeneratedHeadVertices;
 
+	/// <summary>Spare slots kept above a channel's source vertex count so one generation never regrows a full list.</summary>
+	private const int VertexHeadroom = ProceduralHeadWoundGeometry.MaximumGeneratedHeadVertices;
+	/// <summary>Upper bound of extra filtered indices reserved above a submesh's source index count.</summary>
+	private const int FilteredIndexHeadroom = 3072;
+	/// <summary>Spare vertex slots kept above the appended single-wound vertices for the combined skin clip.</summary>
+	internal const int UnionVertexHeadroom = 1024;
+
 	internal int SubMeshCount => _sourceSubmeshes.Length;
 	internal IReadOnlyList<int> GetSourceSubmesh(int submesh) => _sourceSubmeshes[submesh];
 	internal IReadOnlyList<int> GetFilteredSubmesh(int submesh) => _filteredSubmeshes[submesh];
 	internal List<int> GetMutableSourceSubmesh(int submesh) => _sourceSubmeshes[submesh];
 	internal List<int> GetMutableFilteredSubmesh(int submesh) => _filteredSubmeshes[submesh];
-	internal List<byte> GetRemovedTriangles(int submesh) => _removedTriangles[submesh];
+
+	/// <summary>Raises the capacity of <paramref name="list"/> to at least <paramref name="capacity"/>; never shrinks.</summary>
+	private static void Reserve<T>(List<T> list, int capacity)
+	{
+		if (list.Capacity < capacity) list.Capacity = capacity;
+	}
+
+	/// <summary>Reserves every populated vertex channel for <paramref name="vertexCount"/> entries; empty channels get nothing.</summary>
+	internal void ReserveVertexCapacity(int vertexCount)
+	{
+		Reserve(SourceVertices, vertexCount);
+		if (SourceNormals.Count > 0) Reserve(SourceNormals, vertexCount);
+		if (SourceTangents.Count > 0) Reserve(SourceTangents, vertexCount);
+		if (SourceColors.Count > 0) Reserve(SourceColors, vertexCount);
+		if (SourceBoneWeights.Count > 0) Reserve(SourceBoneWeights, vertexCount);
+		for (int channel = 0; channel < SourceUvs.Length; channel++)
+			if (SourceUvs[channel].Count > 0) Reserve(SourceUvs[channel], vertexCount);
+	}
+
+	/// <summary>Clears the per-triangle fragment start lists and sizes each for its source submesh.</summary>
+	internal void PrepareFragmentStarts()
+	{
+		while (FragmentStarts.Count < _sourceSubmeshes.Length) FragmentStarts.Add(new List<int>());
+		for (int submesh = 0; submesh < FragmentStarts.Count; submesh++)
+		{
+			List<int> starts = FragmentStarts[submesh];
+			starts.Clear();
+			if (submesh < _sourceSubmeshes.Length) Reserve(starts, _sourceSubmeshes[submesh].Count / 3 + 1);
+		}
+	}
 
 	internal bool AcquireFromMeshOnMainThread(Mesh mesh, out string failure)
 	{
@@ -341,34 +376,47 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 			if (mesh == null || !mesh.isReadable || mesh.vertexCount < 3 || mesh.subMeshCount < 1)
 			{ failure = "source head mesh is missing, unreadable, or empty"; return false; }
 			EnsureSubmeshCapacity(mesh.subMeshCount);
-			SourceVertices.Clear(); mesh.GetVertices(SourceVertices);
+			// Acquired data is an immutable source (retained per corpse); generation targets reserve headroom in CopySource.
+			SourceVertices.Clear(); Reserve(SourceVertices, mesh.vertexCount); mesh.GetVertices(SourceVertices);
 			if (SourceVertices.Count != mesh.vertexCount)
 			{ failure = "source head vertex acquisition was incomplete"; return false; }
 			BaseVertexCount = SourceVertices.Count;
 		}
 		else if (part == 1)
 		{
-			SourceNormals.Clear(); mesh.GetNormals(SourceNormals);
+			SourceNormals.Clear();
+			if (mesh.HasVertexAttribute(VertexAttribute.Normal)) Reserve(SourceNormals, BaseVertexCount);
+			mesh.GetNormals(SourceNormals);
 			if (SourceNormals.Count != BaseVertexCount) SourceNormals.Clear();
 		}
 		else if (part == 2)
 		{
-			SourceTangents.Clear(); mesh.GetTangents(SourceTangents);
+			SourceTangents.Clear();
+			if (mesh.HasVertexAttribute(VertexAttribute.Tangent)) Reserve(SourceTangents, BaseVertexCount);
+			mesh.GetTangents(SourceTangents);
 			if (SourceTangents.Count != BaseVertexCount) SourceTangents.Clear();
 		}
 		else if (part == 3)
 		{
-			SourceColors.Clear(); mesh.GetColors(SourceColors);
+			SourceColors.Clear();
+			if (mesh.HasVertexAttribute(VertexAttribute.Color)) Reserve(SourceColors, BaseVertexCount);
+			mesh.GetColors(SourceColors);
 			if (SourceColors.Count != BaseVertexCount) SourceColors.Clear();
 		}
 		else if (part == 4)
 		{
 			SourceBoneWeights.Clear(); var boneWeights = mesh.boneWeights;
-			if (boneWeights != null && boneWeights.Length == BaseVertexCount) SourceBoneWeights.AddRange(boneWeights);
+			if (boneWeights != null && boneWeights.Length == BaseVertexCount)
+			{
+				Reserve(SourceBoneWeights, BaseVertexCount);
+				SourceBoneWeights.AddRange(boneWeights);
+			}
 		}
 		else if (part >= 5 && part < 13)
 		{
-			int channel = part - 5; SourceUvs[channel].Clear(); mesh.GetUVs(channel, SourceUvs[channel]);
+			int channel = part - 5; SourceUvs[channel].Clear();
+			if (mesh.HasVertexAttribute(VertexAttribute.TexCoord0 + channel)) Reserve(SourceUvs[channel], BaseVertexCount);
+			mesh.GetUVs(channel, SourceUvs[channel]);
 			if (SourceUvs[channel].Count != BaseVertexCount) SourceUvs[channel].Clear();
 		}
 		else if (part >= 13 && part < SourceAcquisitionPartCount - 1)
@@ -429,7 +477,8 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 		for (int submesh = 0; submesh < _sourceSubmeshes.Length; submesh++)
 		{
 			_filteredSubmeshes[submesh].Clear();
-			_removedTriangles[submesh].Clear();
+			List<int> sourceIndices = _sourceSubmeshes[submesh];
+			Reserve(_filteredSubmeshes[submesh], sourceIndices.Count + Math.Min(sourceIndices.Count, FilteredIndexHeadroom));
 		}
 		CavityVertices.Clear();
 		CavityNormals.Clear();
@@ -936,15 +985,24 @@ internal sealed partial class ProceduralHeadWoundWorkspace
 		{
 			return;
 		}
-		_sourceSubmeshes = new List<int>[count];
-		_filteredSubmeshes = new List<int>[count];
-		_removedTriangles = new List<byte>[count];
+		List<int>[] sources = new List<int>[count];
+		List<int>[] filtered = new List<int>[count];
 		for (int index = 0; index < count; index++)
 		{
-			_sourceSubmeshes[index] = new List<int>(4096);
-			_filteredSubmeshes[index] = new List<int>(4096);
-			_removedTriangles[index] = new List<byte>(1365);
+			// Existing lists are reused (cleared) so a pooled workspace keeps the capacity it already grew.
+			if (index < _sourceSubmeshes.Length)
+			{
+				sources[index] = _sourceSubmeshes[index]; sources[index].Clear();
+				filtered[index] = _filteredSubmeshes[index]; filtered[index].Clear();
+			}
+			else
+			{
+				sources[index] = new List<int>();
+				filtered[index] = new List<int>();
+			}
 		}
+		_sourceSubmeshes = sources;
+		_filteredSubmeshes = filtered;
 	}
 }
 
@@ -1095,8 +1153,7 @@ internal static partial class ProceduralHeadWoundGeometry
 			return false;
 		}
 
-		while (workspace.FragmentStarts.Count < workspace.SubMeshCount) workspace.FragmentStarts.Add(new List<int>());
-		foreach (var starts in workspace.FragmentStarts) starts.Clear();
+		workspace.PrepareFragmentStarts();
 		workspace.GeneratedVertexLimit = MaximumGeneratedHeadVertices;
 		workspace.BeginClassification();
 		WoundProfile profile = BuildProfile(workspace, descriptor, delta / length, length);

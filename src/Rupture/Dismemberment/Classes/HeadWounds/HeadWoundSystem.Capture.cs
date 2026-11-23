@@ -104,9 +104,11 @@ internal static partial class HeadWoundSystem
     private static void AcquireHeadCandidate(HeadBuild build)
     {
         long started = Stopwatch.GetTimestamp();
-        bool release = false;
+        bool release = false, adopted = false;
         try
         {
+            // Never rent captures: a winning capture is retained by the corpse, and a recycled result workspace would
+            // pin its union scratch capacity there. Unused captures may still be donated to the pool.
             if (build.CapturedData == null) build.CapturedData = new ProceduralHeadWoundWorkspace();
             var data = build.CapturedData;
             if (!data.AcquireFromMeshPartOnMainThread(build.CapturedMesh, build.AcquisitionPart++, out build.LastCaptureFailure))
@@ -116,7 +118,8 @@ internal static partial class HeadWoundSystem
             data.SourceBoneWeights.Clear();
             data.SourceBoneWeights.AddRange(build.CapturedWeights);
             build.Sources.Add(new HeadWoundGeometrySource { Data = data, BoneCount = build.CapturedCandidate.Bones.Length,
-                NeedsTransform = true, ToHead = build.CapturedToHead });
+                NeedsTransform = true, ToHead = build.CapturedToHead, Recyclable = true });
+            adopted = true;
             build.Candidates.Add(build.CapturedCandidate);
         }
         catch (Exception exception) { release = true; build.LastCaptureFailure = $"head readback failed: {exception.Message}"; }
@@ -126,11 +129,38 @@ internal static partial class HeadWoundSystem
             if (release)
             {
                 UnityEngine.Object.Destroy(build.CapturedMesh);
+                // An adopted workspace now belongs to build.Sources; any other is unused and goes back to the pool.
+                if (!adopted) HeadWoundWorkspacePool.Return(build.CapturedData);
                 build.CapturedMesh = null; build.CapturedCandidate = null; build.CapturedWeights = null; build.CapturedData = null;
                 build.AcquisitionPart = 0;
                 build.Stage = HeadStage.Bake;
             }
         }
+    }
+
+    /// <summary>
+    /// Returns the build's pooled workspaces once no thread can read them: the job's result workspace and every captured
+    /// source that no corpse retains. A job still running may read its sources and write its workspace, so an unfinished
+    /// job's data is left to the GC (the worker releases its own workspace when it fails or is cancelled). The winning
+    /// source is retained by the corpse (<see cref="HeadWoundGeometrySource.Recyclable"/> is cleared at commit) and is
+    /// never pooled: a job still running on another build may hold it when the corpse is destroyed.
+    /// </summary>
+    private static void RecycleGeometry(HeadBuild build)
+    {
+        if (build.Job != null)
+        {
+            if (!build.Job.Completed) return;
+            build.Job.ReleaseWorkspace();
+        }
+        foreach (HeadWoundGeometrySource source in build.Sources)
+        {
+            if (!source.Recyclable) continue;
+            HeadWoundWorkspacePool.Return(source.Data);
+            source.Data = null;
+            source.Recyclable = false;
+        }
+        HeadWoundWorkspacePool.Return(build.CapturedData);
+        build.CapturedData = null;
     }
 
     private static void ReleaseBuild(WoundWorkItem work)
@@ -139,6 +169,7 @@ internal static partial class HeadWoundSystem
         if (build != null)
         {
             if (build.Job != null) build.Job.Cancelled = true;
+            RecycleGeometry(build);
             if (build.CapturedMesh != null) UnityEngine.Object.Destroy(build.CapturedMesh);
             if (!build.Committed)
             {

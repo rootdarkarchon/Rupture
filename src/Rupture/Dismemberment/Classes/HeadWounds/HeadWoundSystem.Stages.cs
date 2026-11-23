@@ -278,6 +278,8 @@ internal static partial class HeadWoundSystem
             foreach (Renderer renderer in build.HeadRenderers) if (renderer != null) renderer.enabled = false;
         }
         build.Committed = true;
+        // The corpse now retains the winning source for later wounds; it must never return to the pool.
+        job.Source.Recyclable = false;
         state.Source = job.Source; state.SourceRenderer = source.Renderer; state.NativeMesh = source.NativeMesh;
         state.HeadRenderers = build.HeadRenderers; state.Bones = source.Bones; state.Bindposes = source.Bindposes;
         state.Descriptors.Add(job.Descriptor);

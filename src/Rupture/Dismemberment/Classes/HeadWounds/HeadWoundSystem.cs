@@ -389,6 +389,7 @@ internal static partial class HeadWoundSystem
 			}
 		}
 		HeadWoundMaterialProvider.Reset();
+		HeadWoundWorkspacePool.Clear();
 	}
 
 	internal static void NotifyDestroyed(HeadWoundLifetime lifetime, string key)

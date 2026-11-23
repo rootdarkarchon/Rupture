@@ -17,7 +17,6 @@ internal sealed partial class HeadWoundGeometryJob
     private sealed class Surface
     {
         internal HeadWoundGeometrySource Source;
-        internal List<int> Triangles;
         internal int Index;
         internal Vector3 Nearest, Inward;
         internal bool HasNearest;
@@ -34,6 +33,17 @@ internal sealed partial class HeadWoundGeometryJob
 
     protected override bool TryExecute(out string failure)
     {
+        bool succeeded = false;
+        try { return succeeded = ResolveWound(out failure); }
+        finally
+        {
+            // A failed or cancelled job publishes nothing, so no thread reads its workspace after this point.
+            if (!succeeded || Cancelled) ReleaseWorkspace();
+        }
+    }
+
+    private bool ResolveWound(out string failure)
+    {
         failure = "no readable LOD0 head resolved the wound trajectory";
         if (!IsFinite(Direction) || Direction.sqrMagnitude < 0.0001f || !IsFinite(SuppliedEntry) ||
             Previous == null || Previous.Length >= HeadWoundPolicy.MaximumWounds ||
@@ -44,13 +54,17 @@ internal sealed partial class HeadWoundGeometryJob
         for (int i = 0; i < Math.Min(Sources.Length, MaximumSources); i++)
         {
             if (Cancelled) return false;
-            var data = new ProceduralHeadWoundWorkspace();
-            data.CopySource(Sources[i].Data);
-            if (Sources[i].NeedsTransform) TransformSource(data, Sources[i].ToHead);
-            var source = new HeadWoundGeometrySource { Data = data, BoneCount = Sources[i].BoneCount };
+            var source = Sources[i];
+            // A fresh capture belongs to this job alone: transform it in place, once. Retained sources are
+            // read-only and already in head space, so they are used directly without a copy.
+            if (source.NeedsTransform)
+            {
+                TransformSource(source.Data, source.ToHead);
+                source.NeedsTransform = false;
+                source.ToHead = Matrix4x4.identity;
+            }
             if (!ValidateSource(source, out failure)) continue;
-            var surface = new Surface { Source = source, Index = i, Triangles = new List<int>() };
-            for (int submesh = 0; submesh < data.SubMeshCount; submesh++) surface.Triangles.AddRange(data.GetSourceSubmesh(submesh));
+            var surface = new Surface { Source = source, Index = i };
             surfaces.Add(surface);
             AddTrajectory(candidates, surface, SuppliedEntry, Direction, null, out failure);
         }
@@ -102,7 +116,7 @@ internal sealed partial class HeadWoundGeometryJob
     private void AddTrajectory(List<Candidate> candidates, Surface surface, Vector3 supplied, Vector3 direction,
         string mode, out string failure)
     {
-        if (!TryResolveEntryExit(surface.Source.Data.SourceVertices, surface.Triangles, supplied, direction, MaximumDepth,
+        if (!TryResolveEntryExit(surface.Source.Data.SourceVertices, surface.Source.Data, supplied, direction, MaximumDepth,
             out var entry, out var exit, out _, out string resolution, EntryRadius, ExitRadius, out bool terminal, out failure)) return;
         float snap = Vector3.Distance(SuppliedEntry, entry);
         if (mode != null && snap > MaximumFallbackSnap) return;
@@ -113,21 +127,26 @@ internal sealed partial class HeadWoundGeometryJob
 
     private void FindNearest(Surface surface)
     {
-        var vertices = surface.Source.Data.SourceVertices;
+        var data = surface.Source.Data;
+        var vertices = data.SourceVertices;
         var bounds = CalculateBounds(vertices);
         float limit = Mathf.Min(MaximumFallbackSnap, Mathf.Max(0.03f, bounds.extents.magnitude * 0.5f));
         float best = limit * limit;
-        for (int i = 0; i + 2 < surface.Triangles.Count; i += 3)
+        for (int submesh = 0; submesh < data.SubMeshCount; submesh++)
         {
-            var a = vertices[surface.Triangles[i]]; var b = vertices[surface.Triangles[i + 1]]; var c = vertices[surface.Triangles[i + 2]];
-            var normal = Vector3.Cross(b - a, c - a);
-            if (normal.sqrMagnitude < 1e-14f) continue;
-            var point = ClosestPointOnTriangle(SuppliedEntry, a, b, c);
-            float distance = (point - SuppliedEntry).sqrMagnitude;
-            if (distance > best) continue;
-            normal.Normalize();
-            if (Vector3.Dot(normal, bounds.center - point) < 0) normal = -normal;
-            best = distance; surface.Nearest = point; surface.Inward = normal; surface.HasNearest = true;
+            var triangles = data.GetSourceSubmesh(submesh);
+            for (int i = 0; i + 2 < triangles.Count; i += 3)
+            {
+                var a = vertices[triangles[i]]; var b = vertices[triangles[i + 1]]; var c = vertices[triangles[i + 2]];
+                var normal = Vector3.Cross(b - a, c - a);
+                if (normal.sqrMagnitude < 1e-14f) continue;
+                var point = ClosestPointOnTriangle(SuppliedEntry, a, b, c);
+                float distance = (point - SuppliedEntry).sqrMagnitude;
+                if (distance > best) continue;
+                normal.Normalize();
+                if (Vector3.Dot(normal, bounds.center - point) < 0) normal = -normal;
+                best = distance; surface.Nearest = point; surface.Inward = normal; surface.HasNearest = true;
+            }
         }
     }
 
@@ -156,8 +175,10 @@ internal sealed partial class HeadWoundGeometryJob
                 candidate.Crater ? EntryRadius * 0.35f : Mathf.Min(ExitRadius, maximum), Seed,
                 throughShot: !candidate.Crater, generateExitLip: TerminalSurfaceResolved);
             var descriptors = new List<ProceduralWoundDescriptor>(Previous) { Descriptor };
-            // Every attempt starts from immutable skin and the committed descriptors.
-            Workspace = new ProceduralHeadWoundWorkspace(); Workspace.CopySource(Source.Data);
+            // Every attempt starts from immutable skin and the committed descriptors. One workspace serves all
+            // attempts: CopySource overwrites the skin channels and generation resets the rest, as for a fresh one.
+            if (Workspace == null) Workspace = HeadWoundWorkspacePool.Rent();
+            Workspace.CopySource(Source.Data);
             GenerationAttempts++;
             var timer = Stopwatch.StartNew();
             bool generated = ProceduralHeadWoundGeometry.TryGenerateMultiple(Workspace, descriptors, out Metrics, out failure);

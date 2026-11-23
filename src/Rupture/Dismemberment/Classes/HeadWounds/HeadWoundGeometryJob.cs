@@ -5,14 +5,19 @@ using UnityEngine;
 
 namespace Rupture.Dismemberment.Classes.HeadWounds
 {
-// Main-thread capture transfers ownership of the data to the job. A successful
-// source is retained read-only for later wounds; each rebuild gets a private copy.
+/// <summary>
+/// Head geometry captured on the main thread and handed to <see cref="HeadWoundGeometryJob"/>. A fresh capture
+/// (<see cref="NeedsTransform"/>) is owned exclusively by its job, which transforms it in place exactly once and clears
+/// the flag. The winning source is then retained read-only by the corpse for later wounds; jobs read it directly.
+/// </summary>
 internal sealed class HeadWoundGeometrySource
 {
     internal ProceduralHeadWoundWorkspace Data;
     internal Matrix4x4 ToHead = Matrix4x4.identity;
     internal bool NeedsTransform;
     internal int BoneCount;
+    /// <summary>Main thread only: no corpse retains <see cref="Data"/>, so it may be donated to <see cref="HeadWoundWorkspacePool"/>.</summary>
+    internal bool Recyclable;
 }
 
 internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
@@ -34,6 +39,17 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
     internal bool TerminalSurfaceResolved;
     internal Bounds HeadBounds, CavityBounds;
     internal double RayMilliseconds, GenerationMilliseconds, ValidationMilliseconds;
+
+    /// <summary>
+    /// Returns <see cref="Workspace"/> to the pool. Called by the worker when the job fails or is cancelled, and by the
+    /// main thread after <c>Completed</c> once nothing reads the result any more; the two never overlap.
+    /// </summary>
+    internal void ReleaseWorkspace()
+    {
+        var workspace = Workspace;
+        Workspace = null;
+        HeadWoundWorkspacePool.Return(workspace);
+    }
 
     private static void TransformSource(ProceduralHeadWoundWorkspace data, Matrix4x4 transform)
     {
@@ -80,7 +96,14 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 	private const float MinimumThroughShotDepth = 0.015f;
 	private const int MaximumResultVertices = 250000;
 
-	private static bool TryResolveEntryExit(IReadOnlyList<Vector3> vertices, IReadOnlyList<int> triangles, Vector3 suppliedEntry, Vector3 direction, float maximumDepth,
+	private static int SourceIndexCount(ProceduralHeadWoundWorkspace data)
+	{
+		int count = 0;
+		for (int submesh = 0; submesh < data.SubMeshCount; submesh++) count += data.GetSourceSubmesh(submesh).Count;
+		return count;
+	}
+
+	private static bool TryResolveEntryExit(IReadOnlyList<Vector3> vertices, ProceduralHeadWoundWorkspace data, Vector3 suppliedEntry, Vector3 direction, float maximumDepth,
 		out Vector3 entry, out Vector3 exit, out float distance, out string entryResolution,
 		float entryRadius, float exitRadius, out bool terminalSurfaceResolved, out string failure)
 	{
@@ -96,13 +119,13 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 			return false;
 		}
 		direction.Normalize();
-		if (vertices == null || triangles == null || triangles.Count < 3)
+		if (vertices == null || data == null || SourceIndexCount(data) < 3)
 		{
 			failure = "the baked LOD0 mesh had no triangle surface";
 			return false;
 		}
 
-		bool foundEntry = TryProjectEntryAlongTrajectory(vertices, triangles, suppliedEntry, direction,
+		bool foundEntry = TryProjectEntryAlongTrajectory(vertices, data, suppliedEntry, direction,
 			MaximumBackwardEntryProjectionDistance, MaximumForwardEntryProjectionDistance, out entry);
 		if (foundEntry)
 		{
@@ -111,16 +134,20 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 		else
 		{
 			float nearestSquared = MaximumVisualEntrySnapDistance * MaximumVisualEntrySnapDistance;
-			for (int index = 0; index + 2 < triangles.Count; index += 3)
+			for (int submesh = 0; submesh < data.SubMeshCount; submesh++)
 			{
-				Vector3 candidate = ClosestPointOnTriangle(suppliedEntry, vertices[triangles[index]],
-					vertices[triangles[index + 1]], vertices[triangles[index + 2]]);
-				float squared = (candidate - suppliedEntry).sqrMagnitude;
-				if (squared <= nearestSquared)
+				IReadOnlyList<int> triangles = data.GetSourceSubmesh(submesh);
+				for (int index = 0; index + 2 < triangles.Count; index += 3)
 				{
-					nearestSquared = squared;
-					entry = candidate;
-					foundEntry = true;
+					Vector3 candidate = ClosestPointOnTriangle(suppliedEntry, vertices[triangles[index]],
+						vertices[triangles[index + 1]], vertices[triangles[index + 2]]);
+					float squared = (candidate - suppliedEntry).sqrMagnitude;
+					if (squared <= nearestSquared)
+					{
+						nearestSquared = squared;
+						entry = candidate;
+						foundEntry = true;
+					}
 				}
 			}
 			if (foundEntry) entryResolution = "nearest";
@@ -129,7 +156,7 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 		{
 			float extendedProjectionDistance = Mathf.Max(maximumDepth,
 				MaximumBackwardEntryProjectionDistance + MaximumForwardEntryProjectionDistance);
-			foundEntry = TryProjectEntryAlongTrajectory(vertices, triangles, suppliedEntry, direction,
+			foundEntry = TryProjectEntryAlongTrajectory(vertices, data, suppliedEntry, direction,
 				extendedProjectionDistance, extendedProjectionDistance, out entry);
 			if (foundEntry) entryResolution = "trajectory-extended";
 		}
@@ -145,23 +172,27 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 
 		Vector3 origin = entry + direction * EntryInteriorTraceOffset;
 		float furthestExitDistance = float.MinValue;
-		for (int index = 0; index + 2 < triangles.Count; index += 3)
+		for (int submesh = 0; submesh < data.SubMeshCount; submesh++)
 		{
-			if (!RayTriangle(origin, direction, vertices[triangles[index]], vertices[triangles[index + 1]],
-				vertices[triangles[index + 2]], out float traceDistance))
+			IReadOnlyList<int> triangles = data.GetSourceSubmesh(submesh);
+			for (int index = 0; index + 2 < triangles.Count; index += 3)
 			{
-				continue;
-			}
-			float candidateDistance = traceDistance + EntryInteriorTraceOffset;
-			if (candidateDistance >= MinimumThroughShotDepth && candidateDistance <= maximumDepth &&
-				candidateDistance > furthestExitDistance)
-			{
-				furthestExitDistance = candidateDistance;
+				if (!RayTriangle(origin, direction, vertices[triangles[index]], vertices[triangles[index + 1]],
+					vertices[triangles[index + 2]], out float traceDistance))
+				{
+					continue;
+				}
+				float candidateDistance = traceDistance + EntryInteriorTraceOffset;
+				if (candidateDistance >= MinimumThroughShotDepth && candidateDistance <= maximumDepth &&
+					candidateDistance > furthestExitDistance)
+				{
+					furthestExitDistance = candidateDistance;
+				}
 			}
 		}
 		if (furthestExitDistance == float.MinValue)
 		{
-			if (!TryResolveConeTerminalExtent(vertices, triangles, entry, direction, maximumDepth,
+			if (!TryResolveConeTerminalExtent(vertices, data, entry, direction, maximumDepth,
 				entryRadius, exitRadius, out furthestExitDistance))
 			{
 				failure = "no terminal surface or bounded cone-approached LOD0 geometry was found from the visual entry";
@@ -182,7 +213,7 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 		return true;
 	}
 
-	private static bool TryResolveConeTerminalExtent(IReadOnlyList<Vector3> vertices, IReadOnlyList<int> triangles,
+	private static bool TryResolveConeTerminalExtent(IReadOnlyList<Vector3> vertices, ProceduralHeadWoundWorkspace data,
 		Vector3 entry, Vector3 direction, float maximumDepth, float entryRadius, float exitRadius,
 		out float distance)
 	{
@@ -192,38 +223,42 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 		{
 			return false;
 		}
-		for (int index = 0; index + 2 < triangles.Count; index += 3)
+		for (int submesh = 0; submesh < data.SubMeshCount; submesh++)
 		{
-			Vector3 a = vertices[triangles[index]];
-			Vector3 b = vertices[triangles[index + 1]];
-			Vector3 c = vertices[triangles[index + 2]];
-			float axialA = Vector3.Dot(a - entry, direction);
-			float axialB = Vector3.Dot(b - entry, direction);
-			float axialC = Vector3.Dot(c - entry, direction);
-			float minimumAxial = Mathf.Min(axialA, Mathf.Min(axialB, axialC));
-			float maximumAxial = Mathf.Max(axialA, Mathf.Max(axialB, axialC));
-			if (maximumAxial < MinimumThroughShotDepth || minimumAxial > maximumDepth)
+			IReadOnlyList<int> triangles = data.GetSourceSubmesh(submesh);
+			for (int index = 0; index + 2 < triangles.Count; index += 3)
 			{
-				continue;
-			}
+				Vector3 a = vertices[triangles[index]];
+				Vector3 b = vertices[triangles[index + 1]];
+				Vector3 c = vertices[triangles[index + 2]];
+				float axialA = Vector3.Dot(a - entry, direction);
+				float axialB = Vector3.Dot(b - entry, direction);
+				float axialC = Vector3.Dot(c - entry, direction);
+				float minimumAxial = Mathf.Min(axialA, Mathf.Min(axialB, axialC));
+				float maximumAxial = Mathf.Max(axialA, Mathf.Max(axialB, axialC));
+				if (maximumAxial < MinimumThroughShotDepth || minimumAxial > maximumDepth)
+				{
+					continue;
+				}
 
-			Vector3 center = (a + b + c) / 3f;
-			float centerAxial = Mathf.Clamp(Vector3.Dot(center - entry, direction), 0f, maximumDepth);
-			Vector3 axisPoint = entry + direction * centerAxial;
-			float triangleRadius = Mathf.Max(Vector3.Distance(center, a),
-				Mathf.Max(Vector3.Distance(center, b), Vector3.Distance(center, c)));
-			float woundRadius = Mathf.Lerp(entryRadius, exitRadius, centerAxial / maximumDepth);
-			float conservativeRadius = triangleRadius + woundRadius;
-			if ((center - axisPoint).sqrMagnitude > conservativeRadius * conservativeRadius)
-			{
-				continue;
+				Vector3 center = (a + b + c) / 3f;
+				float centerAxial = Mathf.Clamp(Vector3.Dot(center - entry, direction), 0f, maximumDepth);
+				Vector3 axisPoint = entry + direction * centerAxial;
+				float triangleRadius = Mathf.Max(Vector3.Distance(center, a),
+					Mathf.Max(Vector3.Distance(center, b), Vector3.Distance(center, c)));
+				float woundRadius = Mathf.Lerp(entryRadius, exitRadius, centerAxial / maximumDepth);
+				float conservativeRadius = triangleRadius + woundRadius;
+				if ((center - axisPoint).sqrMagnitude > conservativeRadius * conservativeRadius)
+				{
+					continue;
+				}
+				distance = Mathf.Max(distance, Mathf.Min(maximumDepth, maximumAxial + terminalPadding));
 			}
-			distance = Mathf.Max(distance, Mathf.Min(maximumDepth, maximumAxial + terminalPadding));
 		}
 		return distance >= MinimumThroughShotDepth;
 	}
 
-	private static bool TryProjectEntryAlongTrajectory(IReadOnlyList<Vector3> vertices, IReadOnlyList<int> triangles,
+	private static bool TryProjectEntryAlongTrajectory(IReadOnlyList<Vector3> vertices, ProceduralHeadWoundWorkspace data,
 		Vector3 suppliedEntry, Vector3 direction, float backwardDistance, float forwardDistance,
 		out Vector3 entry)
 	{
@@ -236,18 +271,22 @@ internal sealed partial class HeadWoundGeometryJob : ManagedGeometryJob
 		float maximumDistance = backwardDistance + forwardDistance;
 		float nearestDifference = float.MaxValue;
 		bool found = false;
-		for (int index = 0; index + 2 < triangles.Count; index += 3)
+		for (int submesh = 0; submesh < data.SubMeshCount; submesh++)
 		{
-			if (!RayTriangle(origin, direction, vertices[triangles[index]], vertices[triangles[index + 1]],
-				vertices[triangles[index + 2]], out float traceDistance) || traceDistance > maximumDistance)
+			IReadOnlyList<int> triangles = data.GetSourceSubmesh(submesh);
+			for (int index = 0; index + 2 < triangles.Count; index += 3)
 			{
-				continue;
+				if (!RayTriangle(origin, direction, vertices[triangles[index]], vertices[triangles[index + 1]],
+					vertices[triangles[index + 2]], out float traceDistance) || traceDistance > maximumDistance)
+				{
+					continue;
+				}
+				float difference = Mathf.Abs(traceDistance - targetDistance);
+				if (difference >= nearestDifference) continue;
+				nearestDifference = difference;
+				entry = origin + direction * traceDistance;
+				found = true;
 			}
-			float difference = Mathf.Abs(traceDistance - targetDistance);
-			if (difference >= nearestDifference) continue;
-			nearestDifference = difference;
-			entry = origin + direction * traceDistance;
-			found = true;
 		}
 		return found;
 	}
