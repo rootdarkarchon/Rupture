@@ -121,6 +121,7 @@ internal static partial class PulsatingBloodStreamSystem
 		internal uint Seed;
 		internal int Priority;
 		internal bool Burst;
+		internal bool Exit;
 	}
 	private static readonly DripImpact[] DripImpacts = new DripImpact[128];
 
@@ -641,6 +642,7 @@ internal static partial class PulsatingBloodStreamSystem
 		_decalsThisFrame = 0;
 		_decalSecondStarted = 0f;
 		_decalsThisSecond = 0;
+		ResetExitSpatter();
 		_warnedMissingEffects = false;
 		StreamRendering.DestroyMesh();
 		BloodStreamMaterialProvider.Reset();
@@ -931,7 +933,7 @@ internal static partial class PulsatingBloodStreamSystem
 				ShadowRagdollWorld.RecordMainThreadWork(state.TraceValid ? ShadowRagdollWorld.MainThreadWork.BloodTraceTimer :
 					ShadowRagdollWorld.MainThreadWork.BloodTraceInitial, 1);
 				PredictImpact(origin, ParcelVelocity(kind, state.Velocity, seed), Physics.gravity, state.FlightDuration,
-					out state.HasImpact, out state.ImpactAge, out state.ImpactPoint, out state.ImpactNormal);
+					TrajectorySegments, out state.HasImpact, out state.ImpactAge, out state.ImpactPoint, out state.ImpactNormal);
 				state.ReferenceOrigin = origin; state.ReferenceVelocity = state.Velocity;
 				state.ReferenceGravity = Physics.gravity; state.ReferenceRadius = state.Radius;
 				if (kind == BloodStreamTriggerKind.PostMortemStumpFlow)
@@ -988,13 +990,13 @@ internal static partial class PulsatingBloodStreamSystem
 	}
 
 	private static bool QueueImpact(float arrivesAt, Vector3 point, Vector3 normal, BloodStreamTriggerKind kind,
-		float strength, uint seed, int priority, bool burst)
+		float strength, uint seed, int priority, bool burst, bool exit = false)
 	{
 		for (int i = 0; i < DripImpacts.Length; i++)
 		{
 			if (DripImpacts[i].Active) continue;
 			DripImpacts[i] = new DripImpact { Active = true, ArrivesAt = arrivesAt, Point = point, Normal = normal,
-				Kind = kind, Strength = strength, Seed = seed, Priority = priority, Burst = burst };
+				Kind = kind, Strength = strength, Seed = seed, Priority = priority, Burst = burst, Exit = exit };
 			ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodImpactsQueued, 1);
 			return true;
 		}
@@ -1085,7 +1087,7 @@ internal static partial class PulsatingBloodStreamSystem
 	}
 
 	private static void PredictImpact(Vector3 origin, Vector3 velocity, Vector3 gravity, float flightDuration,
-		out bool hasImpact, out float impactAge, out Vector3 impactPoint, out Vector3 impactNormal)
+		int segments, out bool hasImpact, out float impactAge, out Vector3 impactPoint, out Vector3 impactNormal)
 	{
 		using var impactTrace = ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodImpactPrediction);
 		ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodImpactPredictions, 1);
@@ -1094,9 +1096,9 @@ internal static partial class PulsatingBloodStreamSystem
 		impactPoint = Vector3.zero;
 		impactNormal = Vector3.up;
 		Vector3 previous = origin;
-		for (int segment = 1; segment <= TrajectorySegments; segment++)
+		for (int segment = 1; segment <= segments; segment++)
 		{
-			float age = flightDuration * segment / TrajectorySegments;
+			float age = flightDuration * segment / segments;
 			Vector3 next = PositionAt(origin, velocity, gravity, age);
 			Vector3 delta = next - previous;
 			float distance = delta.magnitude;
@@ -1106,7 +1108,7 @@ internal static partial class PulsatingBloodStreamSystem
 				if (Physics.Raycast(previous, delta / distance, out RaycastHit hit, distance,
 					EFTHardSettings.Instance.ENVIRONMENT_HIT_MASK, QueryTriggerInteraction.Ignore))
 				{
-					float segmentStartAge = flightDuration * (segment - 1) / TrajectorySegments;
+					float segmentStartAge = flightDuration * (segment - 1) / segments;
 					hasImpact = true;
 					impactAge = Mathf.Lerp(segmentStartAge, age, hit.distance / distance);
 					impactPoint = hit.point;
@@ -1160,8 +1162,8 @@ internal static partial class PulsatingBloodStreamSystem
 
 	private static void UpdateDecals(float now)
 	{
-		if (_decalFrame != Time.frameCount) { _decalFrame = Time.frameCount; _decalsThisFrame = 0; }
-		if (now - _decalSecondStarted >= 1f) { _decalSecondStarted = now; _decalsThisSecond = 0; }
+		if (_decalFrame != Time.frameCount) { _decalFrame = Time.frameCount; _decalsThisFrame = 0; _exitDecalsThisFrame = 0; }
+		if (now - _decalSecondStarted >= 1f) { _decalSecondStarted = now; _decalsThisSecond = 0; _exitDecalsThisSecond = 0; }
 		// Immutable launch records also survive a wound stopping while blood is
 		// airborne. They never read a newer reference hit or a live wound anchor.
 		for (int priority = 2; priority >= 0; priority--)
@@ -1184,16 +1186,22 @@ internal static partial class PulsatingBloodStreamSystem
 				}
 				continue;
 			}
-			int frameLimit = DecalFrameLimit(impact.Kind), secondLimit = DecalSecondLimit(impact.Kind);
-			if (_decalsThisFrame >= frameLimit || _decalsThisSecond >= secondLimit || !ReserveDecalCell(impact.Point, now, impact.Kind))
+			// Exit spatter spends its own frame/second budget and decal-cell ring, so it neither starves nor is starved by streams.
+			bool exit = impact.Exit;
+			int frameLimit = exit ? ExitDecalsPerFrame : DecalFrameLimit(impact.Kind);
+			int secondLimit = exit ? ExitDecalsPerSecond : DecalSecondLimit(impact.Kind);
+			int usedFrame = exit ? _exitDecalsThisFrame : _decalsThisFrame;
+			int usedSecond = exit ? _exitDecalsThisSecond : _decalsThisSecond;
+			if (usedFrame >= frameLimit || usedSecond >= secondLimit ||
+				!(exit ? ReserveExitDecalCell(impact.Point, now) : ReserveDecalCell(impact.Point, now, impact.Kind)))
 			{
 				if (impact.Kind == BloodStreamTriggerKind.PostMortemStumpFlow)
 					ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodPostMortemDecalBlocked, 1);
 				continue;
 			}
-			int requested = !impact.Burst ? 1 : impact.Kind == BloodStreamTriggerKind.DismembermentStump ? 6 :
+			int requested = exit || !impact.Burst ? 1 : impact.Kind == BloodStreamTriggerKind.DismembermentStump ? 6 :
 				impact.Strength > 0.68f ? 3 : 2;
-			int available = Mathf.Min(requested, Mathf.Min(frameLimit - _decalsThisFrame, secondLimit - _decalsThisSecond));
+			int available = Mathf.Min(requested, Mathf.Min(frameLimit - usedFrame, secondLimit - usedSecond));
 			Vector3 tangent = Vector3.Cross(impact.Normal, Mathf.Abs(impact.Normal.y) < 0.85f ? Vector3.up : Vector3.right).normalized;
 			Vector3 bitangent = Vector3.Cross(impact.Normal, tangent);
 			uint seed = impact.Seed;
@@ -1211,7 +1219,8 @@ internal static partial class PulsatingBloodStreamSystem
 				ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodDecalEmissions, 1);
 				if (impact.Kind == BloodStreamTriggerKind.PostMortemStumpFlow)
 					ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodPostMortemDecals, 1);
-				_decalsThisFrame++; _decalsThisSecond++;
+				if (exit) { _exitDecalsThisFrame++; _exitDecalsThisSecond++; }
+				else { _decalsThisFrame++; _decalsThisSecond++; }
 			}
 			DripImpacts[i] = default;
 		}
@@ -1335,15 +1344,20 @@ internal static partial class PulsatingBloodStreamSystem
 		bool dismemberment = IsDismembermentFlow(kind);
 		float cooldown = dismemberment ? DismembermentSpatialDecalCooldown : SpatialDecalCooldown;
 		float cellSize = dismemberment ? DismembermentSpatialDecalCellSize : SpatialDecalCellSize;
+		return ReserveDecalCell(DecalCells, ref _decalCellWriteIndex, point, now, cooldown, cellSize);
+	}
+
+	private static bool ReserveDecalCell(DecalCell[] cells, ref int writeIndex, Vector3 point, float now, float cooldown, float cellSize)
+	{
 		float maximumSquared = cellSize * cellSize;
-		for (int index = 0; index < DecalCells.Length; index++)
+		for (int index = 0; index < cells.Length; index++)
 		{
-			DecalCell cell = DecalCells[index];
+			DecalCell cell = cells[index];
 			if (cell.Used && now - cell.Time < cooldown && (cell.Position - point).sqrMagnitude < maximumSquared)
 				return false;
 		}
-		DecalCells[_decalCellWriteIndex] = new DecalCell { Used = true, Position = point, Time = now };
-		_decalCellWriteIndex = (_decalCellWriteIndex + 1) % DecalCells.Length;
+		cells[writeIndex] = new DecalCell { Used = true, Position = point, Time = now };
+		writeIndex = (writeIndex + 1) % cells.Length;
 		return true;
 	}
 
@@ -1408,7 +1422,7 @@ internal static partial class PulsatingBloodStreamSystem
 		Vector3 direction = emitter.Anchor.TransformDirection(emitter.Descriptor.LocalDirection).normalized;
 		Vector3 origin = emitter.Anchor.TransformPoint(emitter.Descriptor.LocalPoint) + direction * 0.004f;
 		Vector3 velocity = direction * emitter.Descriptor.PeakSpeed;
-		PredictImpact(origin, velocity, Physics.gravity, MaximumFlightSeconds, out bool hit,
+		PredictImpact(origin, velocity, Physics.gravity, MaximumFlightSeconds, TrajectorySegments, out bool hit,
 			out float age, out Vector3 point, out Vector3 normal);
 		emitter.BaseFlow = new BaseFlowState { Active = true, ShapeSeed = seed, Origin = origin, Velocity = velocity, Radius = emitter.Descriptor.Radius,
 			Strength = 1f, FlightDuration = MaximumFlightSeconds, HasImpact = hit, ImpactAge = age };

@@ -106,9 +106,9 @@ internal static class StartupAbiTests
         Check(bindCapacity < Array.FindIndex(startupCalls, m => m.Name == "Install" && m.DeclaringType.Name == "ImpactHooks"),
             "configuration is initialized before impact hooks can consume it");
         var configType = rupture.MainModule.GetType("Rupture.RuptureConfiguration");
-        Check(configType.IsAbstract && configType.IsSealed && configType.Properties.Count == 35 &&
+        Check(configType.IsAbstract && configType.IsSealed && configType.Properties.Count == 36 &&
             configType.Properties.All(p => p.GetMethod.IsStatic && p.PropertyType.Name.StartsWith("ConfigEntry")) &&
             !rupture.MainModule.GetType("Rupture.RupturePlugin").Properties.Any(p => p.PropertyType.Name.StartsWith("ConfigEntry")),
-            "all thirty-five configuration entries belong to the static configuration class");
+            "all thirty-six configuration entries belong to the static configuration class");
     }
 }

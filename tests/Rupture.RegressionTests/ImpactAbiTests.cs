@@ -37,6 +37,11 @@ internal static class ImpactAbiTests
         foreach (string name in new[] { "EFT.GameWorld", "EFT.ClientGameWorld" })
             Check(game.MainModule.GetType(name).Methods.Any(m => m.Name == "ShotDelegate" && m.Parameters.Count == 1 && m.Parameters[0].Name == "shotResult"), "collision hook ABI: " + name);
         Check(fika.MainModule.Types.Single(t => t.Name == "FikaClientGameWorld").Methods.Any(m => m.Name == "ShotDelegate" && m.Parameters.Count == 1 && m.Parameters[0].Name == "shotResult"), "collision hook ABI: FikaClientGameWorld");
+        var commutator = game.MainModule.GetType("Systems.Effects.EffectsCommutator");
+        Check(commutator.Methods.Any(m => m.Name == "CheckEnvironmentHitAfterBodyHit" && m.IsStatic && m.IsPublic && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.FullName == "EFT.Ballistics.Shot") &&
+            commutator.Methods.Any(m => m.Name == "PlayHitEffect" && m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference target && target.Name == "CheckEnvironmentHitAfterBodyHit")),
+            "vanilla back-spatter hook ABI: EffectsCommutator.CheckEnvironmentHitAfterBodyHit(Shot) is public static and called from PlayHitEffect");
         var health = game.MainModule.GetType("EFT.HealthSystem.ActiveHealthController").Methods.Single(m => m.Name == "ChangeHealth");
         Check(health.Parameters.Any(p => p.Name == "bodyPart") && health.Parameters.Any(p => p.Name == "value"), "positive healing hook parameter ABI");
         var grenade = game.MainModule.GetType("EFT.Grenade");

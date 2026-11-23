@@ -2,7 +2,7 @@
 
 Rupture adds procedural gore, injury effects and reactive corpse physics to **SPT 4.1**, with optional **Fika** support.
 
-Current version: **1.4.3**.
+Current version: **1.5.0**.
 
 > [!NOTE]
 > Rupture was written with OpenAI Codex under human direction, review and testing. Live-game validation remains necessary; automated checks do not establish compatibility with every setup.
@@ -12,6 +12,7 @@ Current version: **1.4.3**.
 - **Dismemberment and head wounds:** Bullets and explosions can sever limbs through the character's actual skin and clothing. Lethal and postmortem headshots can create entrance wounds, wound channels and exit damage, with optional headgear detachment.
 - **Living bot leg severing:** Eligible bots can lose legs and remain prone, able to crawl, fight and heal. Human players and player scavs are protected. Untreated stumps cause severe health loss; completed surgery stops it but leaves the missing limb and a permanent one-HP maximum on that leg.
 - **Blood and visible fractures:** Light wounds drip, heavy wounds pulse, and blood soaks clothing. Broken limbs can show exposed bone. Treatment stops further blood supply while stains remain; treated fractures lose their visuals.
+- **Exit wound spatter:** Bullets that pass through a living body or corpse splatter blood on nearby surfaces behind it, in directions taken from the actual exit. This replaces the game's single back-spatter mark.
 - **Reactive bodies and weapons:** Corpses and dropped weapons respond to bullets, explosions and the environment, then settle. Settled corpses can wake when hit again.
 - **Persistent casings:** Graphical clients retain spent casings with local collision, scatter and sound. Casings stay until capacity eviction or raid end.
 
@@ -31,6 +32,7 @@ The current build baseline is **SPT 4.1.6 / EFT 0.16.9.40743** on Windows x64, w
 Use the BepInEx configuration menu or edit `BepInEx/config/com.rootdarkarchon.rupture.cfg`. Many options appear under advanced settings. Start with the defaults; extreme values can cause visual or performance problems.
 
 - **Blood Effects Enabled** also controls clothing soaking and living fracture visuals.
+- **Exit Wound Spatter Enabled** adds blood on surfaces behind bodies that a bullet actually exits. It requires **Blood Effects Enabled**, is inactive on headless, and is local cosmetic only: Fika does not synchronize it and it sends no packets. Disabling it restores the game's original back-spatter.
 - **Living Bot Leg Severing** also requires **Dismemberment Enabled**. Bullet buildup starts only on a leg already at zero HP; the hit that blacks it contributes nothing. The default living threshold is 24 N s, separate from the 12 N s corpse threshold. Healing or completed treatment resets living buildup. Explosion cuts use damaging leg hits and distance instead.
 - **Living Leg Severing For Bosses And Special AI** is off by default. Ordinary scavs and AI BEAR/USEC PMCs are eligible; special AI roles are protected unless enabled. **Living Leg Severing From Explosions Only** can disable bullet-based living cuts.
 - Severed stumps cause four times native heavy-bleeding health loss. Bandages, tourniquets, stims and passive healing cannot stop this condition; actual completed surgery is required. Disabling severing prevents new injuries while preserving existing ones. See the [living severing guide](docs/Living-Bot-Leg-Severing.md) for details.
@@ -39,7 +41,7 @@ Use the BepInEx configuration menu or edit `BepInEx/config/com.rootdarkarchon.ru
 - **Maximum Ground Decals** changes the game's static decal capacity (all blood and static impact marks) when the next world loads.
 - **Persistent Casing Physics** retains up to **4,096 casings** by default. Lower capacity to reduce load; zero or disabling the feature releases retained casings. Casing settings and motion are local and inactive on headless.
 
-In Fika, a graphical host controls shared settings. A headless host normally adopts the requesting client's settings for that raid and distributes them to other clients. Enable **Force Headless Configuration** on headless to use its own settings instead; changes take effect next raid. These temporary overrides preserve saved preferences. Diagnostics and machine-specific settings remain local.
+In Fika, a graphical host controls shared settings. A headless host normally adopts the requesting client's settings for that raid and distributes them to other clients. Enable **Force Headless Configuration** on headless to use its own settings instead; changes take effect next raid. These temporary overrides preserve saved preferences. Diagnostics, machine-specific settings and **Exit Wound Spatter Enabled** remain local.
 
 ## Limitations and troubleshooting
 

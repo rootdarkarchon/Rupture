@@ -90,6 +90,36 @@ The emitter harness also extracts the production human-identity adapters and str
 
 `Test-BloodEmitterRuntime.ps1` compiles production methods and checks moving/stationary heavy and postmortem flows at 60/120 FPS, wrapped history, health-controller lifetime, 18 reference-lifetime cases, and 12 postmortem deposit cases. Its optional `-BaselineSource` now requires identical sampling counts, launch hashes and expiry-inclusive trajectory hashes against the preceding reference-parcel implementation. The closest-hit regression also covers more than eight blockers and ignored triggers. The September 18 fixture retained heavy-wound emission counts and launch hashes with zero steady-state allocation; moving-heavy raycasts decreased 58.75% at 60 FPS and 71.25% at 120 FPS in the isolated 24-emitter floor scene. Stationary postmortem prediction counts were unchanged. Full clothing behavior is checked against the built bundle in Gamma, with additional native-merge comparisons in Linear, including overlapping wounds, native corner markers, skipped registration, destination replacement, and independent treatment. All RGBA differences must remain within three 8-bit quantization levels. Compute tests compare over 2.38 million saturation values with the CPU oracle under changing poses and gravity, mixed skin weights, seams and disconnected layers. The optional clothing `-FrameBenchmark` runs across actual editor frames; `-BaselineSource` accepts the frozen preceding runtime for comparison. Missing GPU profiler samples mean unavailable timing, not zero cost. These checks do not establish live raid savings or actual garment correspondence.
 
+## Exit wound spatter
+
+[PulsatingBloodStreamSystem.ExitSpatter](../src/Rupture/Dismemberment/Classes/BloodStreams/PulsatingBloodStreamSystem.ExitSpatter.cs) handles bullets that leave a body. `ImpactHooks.ShotPrefix` calls `EmitExitSpatter(shot)` for body hits on living body-part colliders and on resolved corpse colliders, before EFT's hit effects run.
+
+The gate is the shot's continuation, not the penetration flag. The bullet must be in a deviation or fragmentation state with at least one child shot in `Fragments`, must not be blocked, deflected or expired, and must be a forward hit. A bullet that penetrates but stops inside the body produces no exit spatter. Armor plate hits (`ArmorPlateCollider`, a `BodyPartCollider` subclass) never count as an exit; the child shot's own body-part hit decides. Corpse hits count only when the collider resolves to a corpse body part, so corpse gear and the dropped weapon never spatter. Each child shot's direction is an exit direction. The environment mask does not contain body layers, so droplets are not absorbed by bodies in their path, matching vanilla's ray.
+
+For each exit direction:
+
+- A direct decal is placed along the direction within the 5 m environment-blood distance, the same reach as the vanilla back-spatter, but now only after a real exit.
+- A burst of ballistic droplets is emitted in a cone around the direction. Droplet count, speed and spread scale with exit strength, derived from the child shot's speed, mass and damage; fragmentation adds droplets. Landings are found with predicted raycasts like stream parcels, then queued through the existing `QueueImpact` and `UpdateDecals` pipeline, so they arrive with timing, obey budgets and go through `BloodDecalBatch`.
+
+Exit spatter has its own per-frame and per-second budget and decal spacing, so it neither starves nor is starved by bleeding streams. It adds no `BloodStreamTriggerKind` value (that enum is persisted by the network layer) and sends no packet; exit impacts are marked with a local flag.
+
+Vanilla suppression: a Harmony prefix on `EffectsCommutator.CheckEnvironmentHitAfterBodyHit` returns `false` only while exit spatter is active (blood effects enabled, exit spatter enabled, not headless). Otherwise vanilla runs unchanged. Vanilla reaches this call only through a living player's hit info, so corpse hits never received back-spatter; exit spatter covers them.
+
+Configuration: `RuptureConfiguration.ExitWoundSpatter` is bound as **Exit Wound Spatter Enabled** in the `Blood | Trails & Flows` section, default on. It is a local cosmetic setting, not part of the Fika-synchronized list. It changes no Fika impact protocol; the protocol version is unaffected.
+
+### Patch and reflected target record
+
+Recorded 2026-11-20 against EFT 0.16.9.40743 (SPT 4.1.6), Assembly-CSharp MVID `cc2d80b0-6d5b-4cb1-a581-6d2cc901d4c7`. Tokens come from decompilation of that build; re-verify them when the EFT build or MVID changes.
+
+| Target | Token | Use |
+| --- | --- | --- |
+| `EffectsCommutator.CheckEnvironmentHitAfterBodyHit(Shot)` (static) | `06005061` | Harmony prefix; skips the vanilla single back-spatter while exit spatter is active. Its only caller is `EffectsCommutator.PlayHitEffect` (`0600505D`) when `PlayerHitInfo.Penetrated` is set. It contains the only EFT call to `Effects.EmitBloodOnEnvironment`. |
+| `GameWorld.ShotDelegate(Shot)` | `06007B65` | Existing `ShotPrefix` hook and exit entry point. Reads the shot's fragments and bullet state after `HandleCollision`. |
+| `Shot.CreateFragments()` | `0600E53D` | Read only. Determines whether the bullet continues past the body. |
+| `DeferredDecalRenderer.AddCubeToMesh` | `06005180` | Read only. Square projector aligned to the surface normal; it has no direction or elongation. |
+
+Reference KB note: `effects/body-hit-environment-blood.md` in the Tarkov knowledge base (`$TARKOV_KB`), outside this repository. Live raid validation of exit spatter is not yet recorded.
+
 ## Decals, shaders and cleanup
 
 [BodyDecalRendering](../src/Rupture/Dismemberment/Classes/Limbs/BodyDecalRendering.cs) and [BodyDecalLodPatch](../src/Rupture/Dismemberment/Patches/BodyDecalLodPatch.cs) support native paint on eligible enabled renderer LODs, including tiers hidden by LOD visibility, and use the current posed surface for native painting. Limb/head adoption preserves or copies existing paint with explicit texture ownership and can defer new wound decals until targets are ready.

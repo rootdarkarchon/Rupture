@@ -25,6 +25,7 @@ public static class RuptureConfiguration
 	public static ConfigEntry<bool> EnableBloodEffects { get; private set; }
 	public static ConfigEntry<float> KillshotStreamDuration { get; private set; }
 	public static ConfigEntry<float> DismembermentStreamDuration { get; private set; }
+	public static ConfigEntry<bool> ExitWoundSpatter { get; private set; }
 	public static ConfigEntry<int> MaxDecals { get; private set; }
 	public static ConfigEntry<float> ShotIntensity { get; private set; }
 	public static ConfigEntry<float> GrenadeExplIntensity { get; private set; }
@@ -96,6 +97,10 @@ public static class RuptureConfiguration
 			"Lifetime of the thick ballistic death-stump flow; post-mortem stump flow remains shorter and connected.",
 			new AcceptableValueRange<float>(0.25f, 30f),
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
+		ExitWoundSpatter = config.Bind("Blood | Trails & Flows", "Exit Wound Spatter Enabled", true, new ConfigDescription(
+			"When a bullet exits a living or dead body, flings blood onto nearby surfaces behind the target, replacing EFT's single back-spatter decal. Close walls get dense clusters, far walls sparse ones. Local cosmetic setting: not synchronized, no network traffic, ignored on headless. Requires Blood Effects Enabled; when off, EFT's own back-spatter decal is used.",
+			null,
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 4 }));
 		MaxDecals = config.Bind("Blood | Performance", "Maximum Ground Decals", 2048, new ConfigDescription(
 			"Capacity of EFT's static environment decal pool, which holds all blood decals and impact marks on static geometry. Impact marks on movable objects keep EFT's own pool size. Applied when the next world loads. Values below one use one decal.",
 			null,
