@@ -1083,12 +1083,20 @@ public sealed partial class ExternalPhysXRuntime
 				DeferUnityShape(collider);
 				return;
 			}
-			// Validate and cache the current Unity-owned native shape before it is
-			// grouped into an atomic actor transaction. An active missing shape is
-			// a hard failure; silently committing an incomplete collision scene is
-			// less safe than leaving EFT's native corpse physics active for this raid.
-			if (collider is MeshCollider unityMesh) MeshGeometryRepository.Get(unityMesh);
-			else MeshGeometryRepository.Get((TerrainCollider)collider);
+			// Validate and cache the current Unity-owned native shape before it is grouped into an atomic actor transaction.
+			// Only an extraction or data error fails the capture. An active MeshCollider Unity created no native shape for has no
+			// contacts in Unity either, so it is deferred and left out, which is what a body capture does as well; a shape that
+			// appears later is still picked up by the deferred audit. A terrain is never omitted: the ground must be complete.
+			try
+			{
+				if (collider is MeshCollider unityMesh) MeshGeometryRepository.Get(unityMesh);
+				else MeshGeometryRepository.Get((TerrainCollider)collider);
+			}
+			catch (UnityPhysXShapeUnavailableException exception) when (exception.NoNativeShape && collider is MeshCollider)
+			{
+				DeferWithoutNativeShape(collider, exception);
+				return;
+			}
 		}
 		Transform root = MovementRoot(collider, out bool movable);
 		groups.Add(root, movable, collider);

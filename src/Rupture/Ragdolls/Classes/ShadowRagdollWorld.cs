@@ -490,7 +490,8 @@ internal static partial class ShadowRagdollWorld
 
 	internal static void Schedule(EFT.Interactive.CorpseRagdoll ragdoll)
 	{
-		if (!Enabled || ragdoll == null || ragdoll._owner is not Corpse || RigsByRagdoll.ContainsKey(ragdoll))
+		// A corpse reported as native (failed build, unusable backend) must not get a shadow rig behind its consumer when the native ragdoll restarts.
+		if (!Enabled || ragdoll == null || ragdoll._owner is not Corpse corpse || RigsByRagdoll.ContainsKey(ragdoll) || NativePhysicsCorpses.Contains(corpse))
 		{
 			return;
 		}
@@ -2686,6 +2687,7 @@ internal static partial class ShadowRagdollWorld
 			CancelCorpsePrefetch(pending.Ragdoll);
 			if (!built)
 			{
+				if (pending.Ragdoll._owner is Corpse failedCorpse) NativePhysicsCorpses.Add(failedCorpse);
 				LethalImpulseExperiment.Admission(pending.Ragdoll, false);
 				_buildFailures++;
 				ApplyPendingColliderDisableToNative(pending.Ragdoll);

@@ -966,6 +966,9 @@ internal sealed class UnityPhysXShapeUnavailableException : InvalidOperationExce
 		? $"Unity PhysX shape extraction is unavailable for {_collider.GetType().Name} {_collider.name}: {_reason}."
 		: $"Unity PhysX shape extraction is unavailable for Collider <destroyed>: {_reason}.";
 
-	/// <summary>Unity itself simulates nothing for this collider (disabled, inactive, or rejected).</summary>
+	/// <summary>
+	/// Unity itself simulates nothing for this collider (disabled, inactive, or rejected). Body capture omits such a collider, and
+	/// environment classification defers an active one instead of failing the capture; any other extraction error still fails.
+	/// </summary>
 	internal bool NoNativeShape { get; }
 }

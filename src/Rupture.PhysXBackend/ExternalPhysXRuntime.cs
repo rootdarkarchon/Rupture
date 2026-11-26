@@ -20,6 +20,8 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	private const int StaticAuditPerFrame = 16;
 	private const int EnvironmentShapeAuditPerFrame = 64;
 	private const int DeferredUnityShapeAuditPerFrame = 128;
+	// An active collider without a native Unity shape is read again after this many frames (the extraction source re-checks its own negative entry after 300).
+	private const int NoNativeShapeRetryFrames = 600;
 	private const int MaximumRetainedStaticEnvironment = 2048;
 	// The full-raid native build legitimately runs for seconds on the owner, so it
 	// is polled across frames instead of sharing the 500 ms synchronous watchdog.
@@ -48,6 +50,8 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	private readonly List<Bounds> _recentlyMovedBounds = new List<Bounds>();
 	private readonly List<DeferredUnityShape> _deferredUnityShapes = new List<DeferredUnityShape>();
 	private readonly HashSet<int> _deferredUnityShapeIds = new HashSet<int>();
+	/// <summary>Active colliders Unity has no native shape for, by instance id, with the frame before which they are not read again; always a subset of <see cref="_deferredUnityShapeIds"/>.</summary>
+	private readonly Dictionary<int, int> _noNativeShapeUntilFrame = new Dictionary<int, int>();
 	private readonly List<Collider> _proximityUnknownScratch = new List<Collider>(64);
 	private readonly HashSet<int> _proximityColliderIdsScratch = new HashSet<int>();
 	private readonly HashSet<EnvironmentActor> _proximityActorsScratch = new HashSet<EnvironmentActor>();
@@ -148,7 +152,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			}
 			return $"backend=ExternalPhysX, ready={IsRaidReady}, meshExtraction=UnityPhysXExtraction/{_meshGeometrySource?.Status ?? "uninitialized"}, initialBake={(IsFullPrebake ? (_ready ? "complete" : (_failure != null ? "failed" : (_bakeWork != null ? "building" : "waiting"))) : "not-selected")}, " +
 				$"lateBake={_lateScenes.Count}, environmentActors={_environmentActors.Count}/static:{_environmentActors.Count - movable}/movable:{movable}/retained:{_retainedStaticEnvironment.Count}, " +
-				$"environmentShapes={shapes}/disabled:{disabledShapes}/deferredUnityShapes:{_deferredUnityShapeIds.Count}, bodies={_bodies.Count}, joints={_joints.Count}, materials={scene?.MaterialCount ?? 0}, movablePoseUpdates={_movablePoseUpdates}, scaleRebuilds={_scaleRebuilds}, " +
+				$"environmentShapes={shapes}/disabled:{disabledShapes}/deferredUnityShapes:{_deferredUnityShapeIds.Count}/noNativeShape:{_noNativeShapeUntilFrame.Count}, bodies={_bodies.Count}, joints={_joints.Count}, materials={scene?.MaterialCount ?? 0}, movablePoseUpdates={_movablePoseUpdates}, scaleRebuilds={_scaleRebuilds}, " +
 				$"movablePolling=4Hz/polls:{_movablePolls}/rootChecks:{_movableRootChecks}, " +
 				graphicalBodies + DescribePipeline() + $"lateSceneAdditions={_lateSceneAdditions}, runtimeSpawnAdditions={_runtimeSpawnAdditions}, " +
 				$"cache=memory:{scene?.MeshMemoryHits ?? 0}/disk:{scene?.MeshDiskHits ?? 0}/cooked:{scene?.MeshCooks ?? 0}/rawBytes:{_rawGeometryBytes}/cookedBytes:{scene?.CookedBytes ?? 0}, " +
@@ -478,6 +482,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 					if (!_pendingJobsScratch.Contains(pending)) _pendingJobsScratch.Add(pending);
 					_takeOverIdsScratch.Add(colliderId);
 				}
+				else if (IsAwaitingNativeShape(colliderId)) continue;
 				else _proximityUnknownScratch.Add(collider);
 			}
 			if (_pendingJobsScratch.Count == 0) return reused;
@@ -908,6 +913,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		_retainedStaticEnvironment.Clear();
 		_deferredUnityShapes.Clear();
 		_deferredUnityShapeIds.Clear();
+		_noNativeShapeUntilFrame.Clear();
 		_meshGeometrySource?.ResetRaid();
 		_lateScenes.Clear();
 		_lateSceneHandles.Clear();
@@ -1056,7 +1062,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			_initialActorCount = snapshots.Count;
 			_bakeMilliseconds = _bakeStopwatch.Elapsed.TotalMilliseconds;
 			_bakeStopwatch.Stop();
-			Log(ExternalLogLevel.Lifecycle, $"External PhysX full bake committed atomically: colliders={_initialColliderCount}, actors={_initialActorCount}, deferredInactiveUnityShapes={_deferredUnityShapeIds.Count}, nativeBuildMs={work.Stopwatch.Elapsed.TotalMilliseconds:F1}, elapsedMs={_bakeMilliseconds:F1}, {Status}.");
+			Log(ExternalLogLevel.Lifecycle, $"External PhysX full bake committed atomically: colliders={_initialColliderCount}, actors={_initialActorCount}, deferredInactiveUnityShapes={_deferredUnityShapeIds.Count - _noNativeShapeUntilFrame.Count}, noNativeShapeColliders={_noNativeShapeUntilFrame.Count}, nativeBuildMs={work.Stopwatch.Elapsed.TotalMilliseconds:F1}, elapsedMs={_bakeMilliseconds:F1}, {Status}.");
 		}
 		catch (Exception exception)
 		{
@@ -1154,6 +1160,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 				{
 					_environmentByCollider[shape.ColliderId] = environment;
 					_deferredUnityShapeIds.Remove(shape.ColliderId);
+					_noNativeShapeUntilFrame.Remove(shape.ColliderId);
 				}
 		}
 	}
@@ -1170,6 +1177,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			if (collider == null)
 			{
 				_deferredUnityShapeIds.Remove(deferred.ColliderId);
+				_noNativeShapeUntilFrame.Remove(deferred.ColliderId);
 				_deferredUnityShapes.RemoveAt(_deferredUnityShapeAuditIndex);
 				checkedCount++;
 				continue;
@@ -1184,7 +1192,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			_deferredUnityShapeAuditIndex++;
 			checkedCount++;
 			if (!collider.enabled || !collider.gameObject.activeInHierarchy) continue;
-			if (_claims.ContainsKey(colliderId)) continue;
+			if (_claims.ContainsKey(colliderId) || IsAwaitingNativeShape(colliderId)) continue;
 			if (!IsFullPrebake && collider is TerrainCollider terrainCollider)
 			{
 				// ProximityCache: a terrain that became active after the last rescan joins the permanent terrain capture instead of being read by a deferred job.
@@ -1436,6 +1444,37 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		if (collider == null) return;
 		int colliderId = collider.GetInstanceID();
 		if (_deferredUnityShapeIds.Add(colliderId)) _deferredUnityShapes.Add(new DeferredUnityShape(colliderId, collider));
+	}
+
+	/// <summary>
+	/// Whether Unity's native shape for this active collider was found missing less than <see cref="NoNativeShapeRetryFrames"/>
+	/// frames ago, so a corridor or audit leaves it alone instead of reading it again.
+	/// </summary>
+	private bool IsAwaitingNativeShape(int colliderId) =>
+		_noNativeShapeUntilFrame.Count != 0 && _noNativeShapeUntilFrame.TryGetValue(colliderId, out int untilFrame) && Time.frameCount < untilFrame;
+
+	/// <summary>
+	/// An active mesh or terrain collider that Unity created no native shape for (an uncookable or degenerate mesh, a rejected
+	/// configuration) has no contacts in Unity either, so leaving it out of the environment keeps parity, exactly as a body
+	/// capture omits such a collider. It is deferred like an inactive one, so a shape that only appears later is still picked up,
+	/// but it is retried at most every <see cref="NoNativeShapeRetryFrames"/> frames and named in the log once.
+	/// </summary>
+	private void DeferWithoutNativeShape(Collider collider, UnityPhysXShapeUnavailableException exception)
+	{
+		int colliderId = collider.GetInstanceID();
+		bool first = !_noNativeShapeUntilFrame.ContainsKey(colliderId);
+		_noNativeShapeUntilFrame[colliderId] = Time.frameCount + NoNativeShapeRetryFrames;
+		DeferUnityShape(collider);
+		if (first)
+			Log(ExternalLogLevel.Warning, $"External PhysX leaves {DescribeCollider(collider)} out of the environment: {exception.Message} Unity simulates no contacts for it either; it is checked again every {NoNativeShapeRetryFrames} frames without further messages.");
+	}
+
+	private static string DescribeCollider(Collider collider)
+	{
+		string path = collider.name;
+		for (Transform parent = collider.transform.parent; parent != null; parent = parent.parent) path = parent.name + "/" + path;
+		string mesh = collider is MeshCollider meshCollider && meshCollider.sharedMesh != null ? $", mesh={meshCollider.sharedMesh.name}" : string.Empty;
+		return $"{collider.GetType().Name} {path} (scene={collider.gameObject.scene.name}{mesh})";
 	}
 
 	private IEnumerable<Collider> EnumerateLoadedColliders()

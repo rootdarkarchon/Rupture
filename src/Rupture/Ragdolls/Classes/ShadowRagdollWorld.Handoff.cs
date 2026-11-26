@@ -37,7 +37,7 @@ internal static partial class ShadowRagdollWorld
 	private const int MaximumHandoffStripAttempts = 5;
 	private static readonly Dictionary<ulong, HandoffLease> HandoffLeases = new Dictionary<ulong, HandoffLease>();
 	private static readonly Dictionary<Corpse, HandoffLease> HandoffByCorpse = new Dictionary<Corpse, HandoffLease>();
-	private static readonly HashSet<Corpse> HandoffNativeCorpses = new HashSet<Corpse>();
+	private static readonly HashSet<Corpse> NativePhysicsCorpses = new HashSet<Corpse>();
 	private static readonly List<HandoffLease> HandoffSnapshot = new List<HandoffLease>();
 	private static readonly List<Joint> HandoffJointScratch = new List<Joint>();
 	private static ulong _nextHandoffLease; // deliberately not reset between raids
@@ -50,6 +50,26 @@ internal static partial class ShadowRagdollWorld
 		body?.Rig != null && !ReferenceEquals(body, body.Rig.WeaponBody) && IsHandoffHeld(body.Rig.Corpse);
 
 	private static bool IsHandoffTerminal(HandoffStage stage) => stage >= HandoffStage.Closed;
+
+	/// <summary>
+	/// True when Rupture has left <paramref name="corpse"/> on EFT native physics and nothing of Rupture's still owns it: a shadow
+	/// build that failed, or a raid whose backend is unusable. A corpse with a rig, a pending build, a handoff lease or a drag
+	/// lease is still Rupture's, and the wound-debug freeze keeps Rupture driving the native ragdoll, so none of those qualify.
+	/// </summary>
+	internal static bool IsLeftOnNativePhysics(Corpse corpse)
+	{
+		if (corpse == null) return false;
+		return IsLeftOnNativePhysics(corpse, RigsByCorpse.ContainsKey(corpse), corpse.Ragdoll != null && HasPendingDragRig(corpse.Ragdoll));
+	}
+
+	private static bool IsLeftOnNativePhysics(Corpse corpse, bool hasRig, bool pending)
+	{
+		if (hasRig || pending || RagdollCoordinator.FreezeCorpseRagdollsForWoundDebug ||
+			HandoffByCorpse.ContainsKey(corpse) || DragByCorpse.ContainsKey(corpse)) return false;
+		// A marked corpse is never rebuilt (see Schedule), so the answer cannot flip back to Rupture-owned behind a consumer.
+		if (NativePhysicsCorpses.Contains(corpse)) return true;
+		return Enabled && (!UsingExternalBackend || !string.IsNullOrEmpty(_externalRuntime.Failure));
+	}
 
 	internal static HandoffResult InspectHandoff(Corpse corpse, out CorpseHandoffInfo info)
 	{
@@ -70,7 +90,7 @@ internal static partial class ShadowRagdollWorld
 			FillHandoffInfo(info, corpse, rig, quiesced: true);
 			return HandoffResult.Ok;
 		}
-		if (!hasRig && !pending && (HandoffNativeCorpses.Contains(corpse) || (!coordinatorOwned && lease == null)))
+		if (!hasRig && !pending && ((!coordinatorOwned && lease == null) || IsLeftOnNativePhysics(corpse, hasRig, pending)))
 			return HandoffResult.NotManaged;
 		if (!Enabled || !_dragSimulationActive || RagdollCoordinator.FreezeCorpseRagdollsForWoundDebug ||
 			_externalRuntime == null || !string.IsNullOrEmpty(_externalRuntime.Failure) ||
@@ -265,7 +285,7 @@ internal static partial class ShadowRagdollWorld
 		{
 			if (HasPendingDragRig(lease.Ragdoll)) return;
 			// Capture finished without a rig: the corpse stays native and the consumer may use its own route.
-			if (lease.WasPreparing) HandoffNativeCorpses.Add(lease.Corpse);
+			if (lease.WasPreparing) NativePhysicsCorpses.Add(lease.Corpse);
 			FinishHandoff(lease, HandoffStage.Failed, HandoffRigFate.Keep);
 			return;
 		}
@@ -373,7 +393,7 @@ internal static partial class ShadowRagdollWorld
 	{
 		RupturePlugin.Log.LogInfo($"Corpse handoff adoption could not rebuild shadow physics for {GetCorpseName(lease.Ragdoll)}; " +
 			$"the corpse stays on native EFT physics. {failure}");
-		HandoffNativeCorpses.Add(lease.Corpse);
+		NativePhysicsCorpses.Add(lease.Corpse);
 		FinishHandoff(lease, HandoffStage.Failed, HandoffRigFate.ReturnToNative, failure);
 	}
 
@@ -650,7 +670,7 @@ internal static partial class ShadowRagdollWorld
 			!HandoffByCorpse.TryGetValue(rig.Corpse, out HandoffLease lease) || (lease.Rig != null && !ReferenceEquals(lease.Rig, rig))) return;
 		if (lease.Stage == HandoffStage.Queued)
 		{
-			if (lease.WasPreparing) HandoffNativeCorpses.Add(rig.Corpse);
+			if (lease.WasPreparing) NativePhysicsCorpses.Add(rig.Corpse);
 			FinishHandoff(lease, HandoffStage.Failed, HandoffRigFate.Keep);
 			return;
 		}
@@ -675,7 +695,7 @@ internal static partial class ShadowRagdollWorld
 		}
 		HandoffLeases.Clear();
 		HandoffByCorpse.Clear();
-		HandoffNativeCorpses.Clear();
+		NativePhysicsCorpses.Clear();
 		HandoffSnapshot.Clear();
 		HandoffJointScratch.Clear();
 	}

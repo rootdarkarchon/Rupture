@@ -62,7 +62,8 @@ internal static partial class ShadowRagdollWorld
 			ProfileId = corpse.PlayerProfileID, DeathSequence = sequence,
 			IsAuthority = RagdollCoordinator.IsNetworkAuthority, State = CorpseControlState.Unmanaged
 		};
-		if (!hasRig && !pending && !coordinatorOwned && !DragByCorpse.ContainsKey(corpse)) return DragResult.NotManaged;
+		if (!hasRig && !pending && ((!coordinatorOwned && !DragByCorpse.ContainsKey(corpse)) || IsLeftOnNativePhysics(corpse, hasRig, pending)))
+			return DragResult.NotManaged;
 		if (!Enabled || !_dragSimulationActive || RagdollCoordinator.FreezeCorpseRagdollsForWoundDebug ||
 			_externalRuntime is not IExternalCorpseControlRuntime || !string.IsNullOrEmpty(_externalRuntime.Failure) ||
 			!coordinatorOwned || (sequence == 0 && (MultiplayerRuntime.Current.HasServer || RagdollCoordinator.IsRemoteClient)) ||

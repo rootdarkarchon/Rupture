@@ -79,8 +79,9 @@ All four methods are main-thread only. A call from another thread returns `Inval
 
 Inspect is read-only and works on every peer in every role.
 
-- `NotManaged` authorizes an independent native route only when Rupture has neither a rig nor a coordinator reservation for the corpse (same rule as `CorpseDragV1.Inspect`).
-- `Preparing` and `Unavailable` mean Rupture retains ownership; they do not grant permission.
+- `NotManaged` (with `State == Unmanaged`) authorizes an independent native route. It means Rupture has no rig, pending build, lease or coordinator reservation for the corpse (same rule as `CorpseDragV1.Inspect`), or Rupture left the corpse on EFT native physics: its shadow build failed, or the raid's backend is unusable (failed to load, failed during the raid, or not in use) and the corpse has no rig, pending build, lease or drag.
+- A corpse reported `NotManaged` because Rupture left it native is never rebuilt until the raid resets, even if the consumer restarts the native ragdoll. Rupture applies no authority pose or wake to it (both need a rig), and Rupture's ragdoll-duration timer no longer ends a native ragdoll on it; EFT's own sleep result still does.
+- `Preparing` and `Unavailable` mean Rupture still owns or blocks the corpse (a rig, a pending build, a lease or drag, a rig with a mismatched death sequence, the wound-debug freeze, or a raid that is not simulating yet); they do not grant permission.
 - `Simulating` is true while Rupture is still moving the body:
   - On the authority or solo, the rig is active (not dormant, not settled).
   - On a client, the rig is predicting or playing back authority poses and no settle packet has been accepted yet.
@@ -245,7 +246,7 @@ If the authority's own lease expires during a genuine hold, the authority adopts
 | Epoch classification, retention, adoption epoch, queue end, tombstone revival | `src/Rupture/Ragdolls/Classes/RagdollCoordinator.Handoff.cs` |
 | Held guards on send/receive, start while held, `ShouldStop` passthrough | `src/Rupture/Ragdolls/Classes/RagdollCoordinator.cs` |
 | Ragdoll packets with `OwnershipEpoch` | `src/Rupture/Ragdolls/Classes/Packets/*.cs`, `src/Rupture.Fika/Ragdolls/Classes/Packets/*.cs` |
-| Protocol 16 and release 1.5.0 | `src/Rupture.Fika/Impacts/FikaImpactNetwork.cs` |
+| Protocol 16 and release 1.5.1 | `src/Rupture.Fika/Impacts/FikaImpactNetwork.cs` |
 
 ## Validation
 

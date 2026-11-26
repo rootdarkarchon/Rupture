@@ -751,7 +751,9 @@ internal static partial class RagdollCoordinator
 		}
 		else
 		{
-			shouldStop = nativeResult || nativeSleeping || timedOut;
+			// Rupture's duration timer must not end a native ragdoll that a consumer restarted for its own use on a corpse Rupture left native.
+			// The native result and sleep still stop it, and the settle below still broadcasts once.
+			shouldStop = nativeResult || nativeSleeping || (timedOut && !ShadowRagdollWorld.IsLeftOnNativePhysics(corpse));
 		}
 
 		if (shouldStop && state != null && !state.StopRequested)
