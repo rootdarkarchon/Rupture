@@ -23,9 +23,9 @@ internal static class BotSeverHooks
         Patch(typeof(ActiveHealthController), nameof(ActiveHealthController.RestoreBodyPart), nameof(RestorePrefix), nameof(RestorePostfix));
         Patch(typeof(ActiveHealthController), nameof(ActiveHealthController.FullRestoreBodyPart), nameof(FullRestorePrefix), nameof(FullRestorePostfix));
         Patch(typeof(ActiveHealthController), nameof(ActiveHealthController.DoFracture), nameof(EffectPrefix));
-        MethodInfo bleed = typeof(ActiveHealthController).GetMethod(nameof(ActiveHealthController.DoBleed), new[] { typeof(EBodyPart) });
-        foreach (Type type in new[] { typeof(ActiveHealthController.LightBleeding), typeof(ActiveHealthController.HeavyBleeding) })
-            Patches.Patch(bleed.MakeGenericMethod(type), prefix: Method(nameof(EffectPrefix)));
+        // DoBleed<T> must not be patched: Mono shares one body for reference-type instantiations, so a Harmony
+        // replacement baked with T=HeavyBleeding would run for DoBleed<LightBleeding> too. Gate the creation instead.
+        Patch(typeof(ActiveHealthController.Effect), nameof(ActiveHealthController.Effect.NextState), nameof(BleedAddPrefix));
         Patches.Patch(AccessTools.Method(typeof(ActiveHealthController.MedEffect), nameof(ActiveHealthController.MedEffect.Residue)),
             prefix: Method(nameof(SurgeryPrefix)), postfix: Method(nameof(TreatmentPostfix)), finalizer: Method(nameof(SurgeryFinally)));
         Patches.Patch(AccessTools.PropertySetter(typeof(MovementContext), nameof(MovementContext.IsInPronePose)), prefix: Method(nameof(PronePrefix)));
@@ -99,6 +99,10 @@ internal static class BotSeverHooks
         BotSeverStateService.ClampTreated(__instance, bodyPart); return true;
     }
     private static bool EffectPrefix(ActiveHealthController __instance, EBodyPart bodyPart) => !BotSeverStateService.Severed(__instance.Player, bodyPart);
+    /// <summary>Blocks a new bleeding effect on a severed leg at its first state transition (None to Added), before it is registered or synced.</summary>
+    private static bool BleedAddPrefix(ActiveHealthController.Effect __instance) => __instance.State != EEffectState.None ||
+        __instance is not ActiveHealthController.Bleeding || __instance.HealthController == null ||
+        !BotSeverStateService.Severed(__instance.HealthController.Player, __instance.BodyPart);
     private static bool PronePrefix(MovementContext __instance, bool value) => value || !BotSeverStateService.Restricted(MovementPlayer(__instance));
     private static bool PosePrefix(MovementContext __instance, float poseLevel) => poseLevel <= 0f || !BotSeverStateService.Restricted(MovementPlayer(__instance));
     private static void JumpPostfix(MovementContext __instance, ref bool __result)

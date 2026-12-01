@@ -9,9 +9,10 @@ PxFilterFlags casing_filter_shader(PxFilterObjectAttributes a0, PxFilterData f0,
     // instance IDs are signed and can also set word2's high bit.
     const bool casing0 = (f0.word2 & casing_marker) && f0.word3 == 0;
     const bool casing1 = (f1.word2 & casing_marker) && f1.word3 == 0;
+    // Swept landings are stopped by the CCD pass before the next discrete step, so a CCD touch report can be a landing's
+    // only report; both report kinds are gated on approach speed along the normal in onContact.
     if (!(result & PxFilterFlag::eSUPPRESS) && (casing0 || casing1))
-        flags |= PxPairFlag::eNOTIFY_TOUCH_FOUND | PxPairFlag::eNOTIFY_CONTACT_POINTS |
-            PxPairFlag::eNOTIFY_TOUCH_CCD | PxPairFlag::ePRE_SOLVER_VELOCITY;
+        flags |= PxPairFlag::eNOTIFY_TOUCH_FOUND | PxPairFlag::eNOTIFY_CONTACT_POINTS | PxPairFlag::eNOTIFY_TOUCH_CCD;
     // Ordinary pile contacts avoid PhysX's quadratic CCD island sorting.
     // Swept contacts remain enabled against environment and corpse shapes.
     if (casing0 && casing1)
@@ -28,6 +29,9 @@ class CasingWorld final : public PxSimulationEventCallback
     {
         uint64_t id{};
         bool dirty{}, retiring{};
+        // Linear velocity after the previous step. Contact reports run after this step's solve (and, for speculative and CCD
+        // contacts, after the landing was already stopped), so the previous step's velocity is the approach velocity.
+        PxVec3 velocity{0.f};
         PxRigidDynamic* actor{};
         std::unordered_set<uint64_t> events;
         ~Entry() { if (actor) actor->release(); }
@@ -180,6 +184,7 @@ public:
         e->actor->setMaxDepenetrationVelocity(0.5f);
         e->actor->setSolverIterationCounts(12, 4);
         e->actor->setLinearVelocity(to_px(d.velocity));
+        e->velocity = to_px(d.velocity);
         e->actor->setAngularVelocity(to_px(d.angular_velocity));
         scene.addActor(*e->actor);
         mark(e.get());
@@ -241,7 +246,7 @@ public:
     {
         PxU32 count{};
         PxActor** active = scene.getActiveActors(count);
-        for (PxU32 i = 0; i < count; ++i) if (auto* e = entry(active[i])) mark(e);
+        for (PxU32 i = 0; i < count; ++i) if (auto* e = entry(active[i])) { mark(e); e->velocity = e->actor->getLinearVelocity(); }
     }
     int32_t read(RptPxCasingState* states, uint32_t capacity, uint32_t& count,
         RptPxCasingContact* audio, uint32_t audio_capacity, uint32_t& audio_count)
@@ -262,7 +267,10 @@ public:
         return RPTPX_OK;
     }
     void onWake(PxActor** actors, PxU32 count) override { for (PxU32 i = 0; i < count; ++i) if (auto* e = entry(actors[i])) mark(e); }
-    void onSleep(PxActor** actors, PxU32 count) override { onWake(actors, count); }
+    void onSleep(PxActor** actors, PxU32 count) override
+    {
+        for (PxU32 i = 0; i < count; ++i) if (auto* e = entry(actors[i])) { mark(e); e->velocity = PxVec3(0.f); }
+    }
     void onConstraintBreak(PxConstraintInfo*, PxU32) override {}
     void onTrigger(PxTriggerPair*, PxU32) override {}
     void onAdvance(const PxRigidBody* const*, const PxTransform*, const PxU32) override {}
@@ -277,20 +285,35 @@ public:
         if ((e->actor->getGlobalPose().p - listener).magnitudeSquared() > 900.f) return;
         std::lock_guard<std::mutex> lock(callback_gate);
         if (contacts.size() >= 512) return;
-        PxContactPairExtraDataIterator extra(header.extraDataStream, header.extraDataStreamSize);
-        float speed = 0.f;
-        while (extra.nextItemSet()) if (extra.preSolverVelocity)
-            speed = (extra.preSolverVelocity->linearVelocity[0] - extra.preSolverVelocity->linearVelocity[1]).magnitude();
+        // The audible speed is how fast the shapes were approaching along the contact normal. The solver impulse is not used:
+        // for a resting or wedged casing it measures gravity support (g * dt, frame-rate dependent) and depenetration (up to
+        // the max depenetration velocity), which retriggered sounds on settled casings. A resting casing has no approach
+        // speed, so repeated touch reports stay silent.
+        const PxVec3 relative = approach_velocity(header.actors[0]) - approach_velocity(header.actors[1]);
+        PxContactPairPoint points[4];
         for (PxU32 i = 0; i < count; ++i)
         {
-            PxContactPairPoint point;
-            if (pairs[i].extractContacts(&point, 1))
+            if (!(pairs[i].events & (PxPairFlag::eNOTIFY_TOUCH_FOUND | PxPairFlag::eNOTIFY_TOUCH_CCD))) continue;
+            const PxU32 extracted = pairs[i].extractContacts(points, 4);
+            float speed = 0.f;
+            PxU32 best = 0;
+            for (PxU32 p = 0; p < extracted; ++p)
             {
-                speed = std::max(speed, point.impulse.magnitude() / e->actor->getMass());
-                if (speed < 0.2f) continue;
-                contacts.push_back({ e->id, from_px(point.position), from_px(side ? -point.normal : point.normal), speed });
-                break;
+                // PhysX normals point from shape 1 to shape 0, so an approach is a negative relative velocity along it.
+                const float approach = -relative.dot(points[p].normal);
+                if (approach > speed) { speed = approach; best = p; }
             }
+            if (speed < 0.2f) continue;
+            contacts.push_back({ e->id, from_px(points[best].position), from_px(side ? -points[best].normal : points[best].normal), speed });
+            break;
         }
+    }
+    /// Velocity a contact partner approached with: a casing's previous-step velocity, a corpse body's current velocity (casings
+    /// cannot change it, see the dominance pair), zero for static and kinematic environment.
+    static PxVec3 approach_velocity(const PxRigidActor* actor)
+    {
+        if (const Entry* e = entry(actor)) return e->velocity;
+        const PxRigidDynamic* dynamic = actor ? actor->is<PxRigidDynamic>() : nullptr;
+        return dynamic && !(dynamic->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC) ? dynamic->getLinearVelocity() : PxVec3(0.f);
     }
 };

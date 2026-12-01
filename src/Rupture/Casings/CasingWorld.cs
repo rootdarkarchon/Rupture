@@ -35,6 +35,11 @@ internal sealed class CasingWorld
         /// <summary>The local player fired this casing; vanilla then plays its contact sounds without the occlusion test.</summary>
         internal bool LocalShooter;
         internal float Deadline, Countdown, LastSound;
+        /// <summary>
+        /// Whether the next contact may sound. Cleared by a sound and set again only once a published state shows the casing
+        /// moving faster than <see cref="RearmSpeed"/>, so a settled or wedged casing that keeps re-touching stays silent.
+        /// </summary>
+        internal bool AudioArmed = true;
         /// <summary>Realtime a new casing first waited for an urgent pending environment cell; negative while it has not.</summary>
         internal float HeldSince = -1f;
         internal Vector3 Position, Velocity;
@@ -105,6 +110,11 @@ internal sealed class CasingWorld
     private const float AreaPrefetchCenterHeight = 1f;
     /// <summary>Contact sounds started per frame at most; the rest of a burst is counted in the audio-dropped total.</summary>
     private const int MaximumSoundsPerFrame = 12;
+    /// <summary>
+    /// Published speed (m/s) that re-arms a casing's contact sound. Above the 0.5 m/s depenetration cap, so the push-out of a
+    /// wedged casing never re-arms it, while a real bounce or a kicked casing does.
+    /// </summary>
+    private const float RearmSpeed = .75f;
     private static readonly IComparer<CasingContact> SpeedDescending = new SpeedDescendingComparer();
     private sealed class SpeedDescendingComparer : IComparer<CasingContact>
     {
@@ -457,6 +467,7 @@ internal sealed class CasingWorld
                 bool sleeping = (state.Flags & 1) != 0;
                 if (sleeping != entry.Sleeping) _awake += sleeping ? -1 : 1;
                 entry.Position = state.Pose.Position; entry.Velocity = state.Velocity; entry.Sleeping = sleeping;
+                if (!entry.AudioArmed && !sleeping && state.Velocity.sqrMagnitude > RearmSpeed * RearmSpeed) entry.AudioArmed = true;
                 entry.Visual.transform.SetPositionAndRotation(state.Pose.Position, state.Pose.Rotation);
                 _poses++;
                 _moving.Add(entry); // Includes final sleeping pose, so support coverage follows it.
@@ -797,8 +808,9 @@ internal sealed class CasingWorld
         foreach (CasingContact contact in _audible)
         {
             if (played >= MaximumSoundsPerFrame) { _audioDropped++; continue; }
-            if (!_entries.TryGetValue(contact.Id, out Entry entry) || now - entry.LastSound < .08f) continue;
-            if (CasingAudio.Play(contact, entry.Caliber, entry.LocalShooter)) { entry.LastSound = now; _sounds++; played++; }
+            // A sleeping casing (state published in this same frame) or one not moving since its last sound is settling, not landing.
+            if (!_entries.TryGetValue(contact.Id, out Entry entry) || entry.Sleeping || !entry.AudioArmed || now - entry.LastSound < .08f) continue;
+            if (CasingAudio.Play(contact, entry.Caliber, entry.LocalShooter)) { entry.LastSound = now; entry.AudioArmed = false; _sounds++; played++; }
         }
     }
 }

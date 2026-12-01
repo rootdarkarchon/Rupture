@@ -596,6 +596,7 @@ int main(int argc, char** argv)
     test_headless_casings();
     test_casing_contacts_and_occlusion();
     test_casing_supports();
+    for (float dt : { 1.f / 60, 1.f / 15, .2f }) test_casing_contact_audio(dt);
     test_casings(16, false, false, false);
     test_casings(16, true, false, false);
     if (std::getenv("RPT_CASING_BENCHMARK"))

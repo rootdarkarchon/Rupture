@@ -388,3 +388,39 @@ void test_casing_supports()
     check(latest[3].pose.position.y > .38f, "moving support physically wakes and carries casing");
     rptpx_destroy_scene(scene);
 }
+
+// Contact audio measures approach speed, not solver support: at a low frame rate (or a hitch) a casing that starts resting in
+// or on the floor needs a support/depenetration impulse above the audible gate, but it never approached the floor.
+void test_casing_contact_audio(float dt)
+{
+    RptPxSceneDesc d{}; d.struct_size = sizeof(d); d.graphical_casings = 1;
+    d.scene_flags = 0x42; d.gravity = {0, -9.81f, 0};
+    void* scene{}; check(rptpx_create_scene(&d, &scene) == 0, "casing contact audio scene");
+    RptPxMaterialDesc md{}; md.struct_size = sizeof(md); md.static_friction = .6f; md.dynamic_friction = .5f;
+    uint64_t material{}, floor{}, shape{}; rptpx_create_material(scene, &md, &material);
+    auto bd = body(0, 0, -.01f, 0); auto sd = box_shape(material, 5, .01f, 5, 1);
+    rptpx_create_actor(scene, &bd, &floor); rptpx_attach_shape(scene, floor, &sd, &shape);
+    RptPxCasingDesc cases[2]{};
+    for (int i = 0; i < 2; ++i)
+    {
+        auto& c = cases[i]; c.id = i + 1; c.box = 1; c.shape_pose = pose(0, 0, 0);
+        c.radius = .005f; c.half_height = .012f; c.mass = .007f; c.layer_bits = c.collision_mask = 1;
+    }
+    cases[0].pose = pose(-1, .004f, 0);
+    cases[1].pose = pose(1, .5f, 0);
+    rptpx_casing_commands(scene, cases, 2, nullptr, 0, nullptr, 0);
+    RptPxCasingState states[4]; RptPxCasingContact audio[512]; uint32_t n{}, a{};
+    std::vector<RptPxBodyState> ordinary;
+    uint32_t resting{}, landing{}; float landing_speed{};
+    for (int i = 0; i < int(3.f / dt); ++i)
+    {
+        step(scene, dt, ordinary); rptpx_casing_read(scene, states, 4, &n, audio, 512, &a);
+        for (uint32_t j = 0; j < a; ++j)
+            if (audio[j].id == 1) ++resting;
+            else if (landing++ == 0) landing_speed = audio[j].speed;
+    }
+    check(resting == 0, "a casing resting in the floor at a low frame rate makes no contact sound");
+    // Free fall of .5 m is 3.1 m/s; large steps quantize the approach velocity to multiples of g * dt.
+    check(landing > 0 && landing_speed > 1.5f && landing_speed < 4.5f, "a dropped casing sounds with its approach speed");
+    rptpx_destroy_scene(scene);
+}
