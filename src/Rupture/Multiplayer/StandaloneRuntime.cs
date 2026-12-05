@@ -13,6 +13,7 @@ internal sealed class StandaloneRuntime : IMultiplayerRuntime
     public bool IsHeadless => false;
     public bool IsRemoteClient => false;
     public bool IsNetworkAuthority => false;
+    public bool IsLocalOnlyClient => false;
     public bool HasServer => false;
     public bool HasClient => false;
     public bool HasRemotePeers => false;

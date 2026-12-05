@@ -99,7 +99,7 @@ internal static class LethalImpulseExperiment
         get
         {
             var runtime = MultiplayerRuntime.Current;
-            return !runtime.IsRemoteClient && !runtime.HasClient &&
+            return !runtime.IsRemoteClient && !runtime.IsLocalOnlyClient && !runtime.HasClient &&
                 (runtime.IsNetworkAuthority == runtime.HasServer);
         }
     }
@@ -122,7 +122,7 @@ internal static class LethalImpulseExperiment
             var runtime = MultiplayerRuntime.Current;
             // A loaded adapter with no session and an initialized graphical solo
             // host are both local. Half-created/torn-down host state is ambiguous.
-            return !runtime.IsHeadless && !runtime.IsRemoteClient && !runtime.HasClient && !runtime.HasRemotePeers &&
+            return !runtime.IsHeadless && !runtime.IsRemoteClient && !runtime.IsLocalOnlyClient && !runtime.HasClient && !runtime.HasRemotePeers &&
                 (runtime.IsNetworkAuthority == runtime.HasServer);
         }
     }
@@ -151,7 +151,7 @@ internal static class LethalImpulseExperiment
     private static void Status()
     {
         var runtime = MultiplayerRuntime.Current;
-        RupturePlugin.Log.Initialization($"RPT lethal experiment: trace={_enabled}, source={_source}, RuptureOnlyGain={(_physical ? 1 : 4)}x, localComparisonAllowed={LocalComparisonAllowed}, headless={runtime.IsHeadless}, remoteClient={runtime.IsRemoteClient}, authority={runtime.IsNetworkAuthority}, server={runtime.HasServer}, client={runtime.HasClient}, remotePeers={runtime.HasRemotePeers}, hooks={Patches.LethalImpulseHooks.Available}. Selection is captured for NEW deaths; resets at raid end. Dump with RPTLethalDump.");
+        RupturePlugin.Log.Initialization($"RPT lethal experiment: trace={_enabled}, source={_source}, RuptureOnlyGain={(_physical ? 1 : 4)}x, localComparisonAllowed={LocalComparisonAllowed}, headless={runtime.IsHeadless}, remoteClient={runtime.IsRemoteClient}, localOnlyClient={runtime.IsLocalOnlyClient}, authority={runtime.IsNetworkAuthority}, server={runtime.HasServer}, client={runtime.HasClient}, remotePeers={runtime.HasRemotePeers}, hooks={Patches.LethalImpulseHooks.Available}. Selection is captured for NEW deaths; resets at raid end. Dump with RPTLethalDump.");
     }
 
     internal static void Off()

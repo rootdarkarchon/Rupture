@@ -41,6 +41,12 @@ internal static class FikaImpactHooks
         }
         if (sites == 0) throw new MissingMethodException("Fika DamagePacket send sites are unavailable.");
         Patches.Patch(InformationCallback, prefix: Method(nameof(BeforeInformation)));
+        // Skipping prefixes are the point here: they consume Rupture's raw handshake so the stock receive switch never sees it.
+        // Priority.First hands the message to Rupture before any other prefix can touch it.
+        HarmonyMethod server = Method(nameof(BeforeServerReceive)); server.priority = Priority.First;
+        HarmonyMethod client = Method(nameof(BeforeClientReceive)); client.priority = Priority.First;
+        Patches.Patch(ReceiveCallback(typeof(FikaServer)), prefix: server);
+        Patches.Patch(ReceiveCallback(typeof(FikaClient)), prefix: client);
         RupturePlugin.Log.LogInfo($"RPT impact hooks installed; Fika damage packet send methods={sites}.");
     }
     private static IEnumerable<CodeInstruction> OriginalInstructions(MethodInfo method)
@@ -59,8 +65,30 @@ internal static class FikaImpactHooks
     }
     internal static void Shutdown() => Patches.UnpatchSelf();
     private static HarmonyMethod Method(string name) => new HarmonyMethod(typeof(FikaImpactHooks), name);
+    private static MethodInfo ReceiveCallback(Type manager) => manager.GetMethod("OnNetworkReceive", BindingFlags.Instance | BindingFlags.Public,
+        null, new[] { typeof(NetPeer), typeof(NetPacketReader), typeof(byte), typeof(DeliveryMethod) }, null) ??
+        throw new MissingMethodException(manager.FullName, "OnNetworkReceive");
     private static void BeforeInformation(FikaServer __instance, ref InformationPacket packet, NetPeer peer) =>
         FikaImpactNetwork.BeforeInformation(__instance, ref packet, peer);
+    /// <summary>
+    /// Skipping prefix on <c>FikaServer.OnNetworkReceive</c>, run for every message the host receives: two bounds-checked byte reads
+    /// and no allocation unless the message is Rupture's. A client message is [relay flag][EPacketType]; the marker sits in the type position.
+    /// </summary>
+    private static bool BeforeServerReceive(NetPeer peer, NetPacketReader reader, bool __runOriginal)
+    {
+        if (!__runOriginal || reader.AvailableBytes < 2 || reader.RawData[reader.Position + 1] != FikaImpactNetwork.HandshakeMarker) return true;
+        reader.SkipBytes(2);
+        FikaImpactNetwork.ReceiveRaw(peer, reader);
+        return false;
+    }
+    /// <summary>Skipping prefix on <c>FikaClient.OnNetworkReceive</c>. A server message is just [EPacketType].</summary>
+    private static bool BeforeClientReceive(NetPeer peer, NetPacketReader reader, bool __runOriginal)
+    {
+        if (!__runOriginal || reader.AvailableBytes < 1 || reader.PeekByte() != FikaImpactNetwork.HandshakeMarker) return true;
+        reader.SkipBytes(1);
+        FikaImpactNetwork.ReceiveRaw(peer, reader);
+        return false;
+    }
     // Replay only the start flag. Readiness counts and peer identity were already
     // processed by the original callback when the start request was deferred.
     internal static void ReleaseRaidStart(FikaServer server, NetPeer peer) =>

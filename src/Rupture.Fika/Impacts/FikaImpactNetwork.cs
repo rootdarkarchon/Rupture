@@ -11,6 +11,7 @@ using Fika.Core.Modding.Events;
 using Fika.Core.Networking;
 using Fika.Core.Networking.LiteNetLib;
 using Fika.Core.Networking.LiteNetLib.Utils;
+using Fika.Core.Networking.Packets.Player.Common;
 using Fika.Core.Networking.Packets.Player.Common.SubPackets;
 using Fika.Core.Networking.Packets.Backend;
 using Rupture.Ragdolls.Classes;
@@ -20,9 +21,30 @@ namespace Rupture.Impacts;
 
 internal static class FikaImpactNetwork
 {
-    internal const int Protocol = 16;
-    internal const string Version = "1.5.3";
-    private sealed class PeerState { internal NetPeer Peer; internal string Session; internal float Deadline; internal uint ConfigurationRevision; }
+    internal const int Protocol = 17;
+    internal const string Version = "1.5.4";
+    /// <summary>
+    /// Message type byte of the raw Rupture handshake. Stock Fika's <c>NetworkUtils.EPacketType</c> uses 0..6 and both of its
+    /// receive switches have no default branch, so a peer without Rupture ignores a message carrying this value.
+    /// </summary>
+    internal const byte HandshakeMarker = 0xF7;
+    /// <summary>
+    /// Protocol value of the terminal handshake: the sender has latched this peer as having no compatible Rupture,
+    /// so the peer must stop treating the sender as compatible too.
+    /// </summary>
+    internal const int RejectProtocol = 0;
+    /// <summary>Counted frame time a connected peer has to complete the handshake before it is treated as having no compatible Rupture.</summary>
+    internal const float HandshakeSeconds = 10f;
+    /// <summary>
+    /// The most one frame adds to a pending handshake. Raid loading can stall the main thread for longer than the whole
+    /// handshake window while the peer's hello waits in Fika's queue, so a stall must not expire it.
+    /// </summary>
+    internal const float MaxCountedFrame = 1f;
+    /// <summary>Whether a peer runs a Rupture this release can synchronize with. Latched per connection.</summary>
+    internal enum PeerStatus : byte { Pending, Compatible, Incompatible }
+    internal enum HandshakeOutcome : byte { None, Valid, Invalid }
+    internal enum DamageRoute : byte { None, Envelope, Stock }
+    private sealed class PeerState { internal NetPeer Peer; internal string Session; internal float Waited; internal uint ConfigurationRevision; internal PeerStatus Status; }
     internal enum Reconciliation { Applied, Stale, WaitingIdentity, WaitingDeathData, Rejected }
     private sealed class PendingState
     {
@@ -34,10 +56,15 @@ internal static class FikaImpactNetwork
         internal object Lifetime;
         internal Reconciliation LastResult;
     }
+    private delegate void RawSender(NetPeer peer, NetDataWriter writer);
     private static readonly Dictionary<int, PeerState> Peers = new Dictionary<int, PeerState>();
     private static readonly Dictionary<string, uint> Received = new Dictionary<string, uint>();
     private static readonly List<PendingState> Pending = new List<PendingState>();
     private static readonly List<int> Disconnected = new List<int>();
+    private static readonly NetDataWriter RawWriter = new NetDataWriter();
+    private static readonly NetDataWriter StockWriter = new NetDataWriter();
+    private static readonly NetDataWriter EnvelopeWriter = new NetDataWriter();
+    private static RawSender _rawSender = SendRaw;
     private static IFikaNetworkManager _manager;
     private static NetPeer _serverPeer;
     private static string _session;
@@ -49,12 +76,23 @@ internal static class FikaImpactNetwork
     private static string _requesterSession;
     private static NetPeer _pendingRaidStartPeer;
     private static bool _forceHeadlessConfiguration;
+    private static bool _localOnly;
+
+    /// <summary>
+    /// This process is a Fika client whose host has no compatible Rupture. Latched for the network session and
+    /// cleared with the manager; Rupture then presents locally like solo and exchanges nothing with the host.
+    /// </summary>
+    internal static bool IsLocalOnlyClient => _localOnly;
+
+    /// <summary>The host this client is connected to has completed a compatible handshake.</summary>
+    internal static bool ServerCompatible => _serverPeer != null && Peers.TryGetValue(_serverPeer.Id, out PeerState state) &&
+        state.Status == PeerStatus.Compatible && ReferenceEquals(state.Peer, _serverPeer);
 
     private static void SelectConfigurationSource(bool headless) =>
         _forceHeadlessConfiguration = headless && RuptureConfiguration.ForceHeadlessConfiguration?.Value == true;
 
     internal static void ConfigurationChanged() => _configurationDirty = true;
-    private static RuptureHelloPacket CreateHello()
+    private static RuptureHandshake CreateHello()
     {
         bool authority = RagdollCoordinator.IsNetworkAuthority;
         bool requester = !authority && FikaBackendUtils.IsHeadlessGame &&
@@ -65,7 +103,7 @@ internal static class FikaImpactNetwork
             _configurationRevision++;
             _configurationDirty = false; _configurationBroadcastPending = true;
         }
-        return new RuptureHelloPacket { Protocol = Protocol, Version = Version, Session = _session,
+        return new RuptureHandshake { Protocol = Protocol, Version = Version, Session = _session,
             IsHeadlessRequester = requester,
             ConfigurationRevision = authority ? _configurationRevision : 0,
             // Connected runs before incoming authority settings can replace local preferences.
@@ -74,7 +112,7 @@ internal static class FikaImpactNetwork
 
     // Trust the requester declaration, but adopt only one complete snapshot per raid.
     // Later declarations/reconnects cannot replace it or restore the headless defaults.
-    internal static bool ApplyRequesterConfiguration(RuptureHelloPacket packet, bool headless, bool raidStarted)
+    internal static bool ApplyRequesterConfiguration(RuptureHandshake packet, bool headless, bool raidStarted)
     {
         if (!headless) return false;
         if (_forceHeadlessConfiguration) return true; // Ignore the payload without overriding or rejecting the requester.
@@ -90,11 +128,37 @@ internal static class FikaImpactNetwork
     internal static bool ConfigurationReadyForStart =>
         (_forceHeadlessConfiguration || _requesterSession != null) && !_configurationDirty && !_configurationBroadcastPending;
 
+    /// <summary>
+    /// Whether a raid start must stop waiting for a Rupture requester snapshot and use the headless host's own settings.
+    /// An incompatible start requester can never deliver one; a compatible one that did not (for example another
+    /// client starting the raid) cannot either once no other peer can still declare itself requester.
+    /// </summary>
+    internal static bool UsesHeadlessFallback(PeerStatus startPeer, bool anyPending, bool forced, bool adopted) =>
+        !forced && !adopted && (startPeer == PeerStatus.Incompatible || (startPeer == PeerStatus.Compatible && !anyPending));
+
+    private static bool AnyPending()
+    {
+        foreach (PeerState state in Peers.Values)
+            if (state.Status == PeerStatus.Pending && state.Peer.ConnectionState == ConnectionState.Connected) return true;
+        return false;
+    }
+
+    private static bool StartReady(NetPeer peer)
+    {
+        if (peer == null || !Peers.TryGetValue(peer.Id, out PeerState state) || state.Status == PeerStatus.Pending) return false;
+        if (UsesHeadlessFallback(state.Status, AnyPending(), _forceHeadlessConfiguration, _requesterSession != null))
+        {
+            _forceHeadlessConfiguration = true;
+            RupturePlugin.Log.LogWarning("RPT the raid requester has no compatible Rupture " + Version +
+                "; the headless host uses its own synchronized settings for this raid.");
+        }
+        return ConfigurationReadyForStart;
+    }
+
     internal static bool FilterRaidStart(bool requested, NetPeer peer)
     {
         if (!requested) return false;
-        if (ConfigurationReadyForStart && peer != null && Peers.TryGetValue(peer.Id, out PeerState state) && state.Session != null)
-            return true;
+        if (StartReady(peer)) return true;
         _pendingRaidStartPeer = peer;
         return false;
     }
@@ -104,8 +168,7 @@ internal static class FikaImpactNetwork
         if (_pendingRaidStartPeer == null) return false;
         if (_pendingRaidStartPeer.ConnectionState != ConnectionState.Connected)
         { _pendingRaidStartPeer = null; return false; }
-        if (!ConfigurationReadyForStart || !Peers.TryGetValue(_pendingRaidStartPeer.Id, out PeerState state) || state.Session == null)
-            return false;
+        if (!StartReady(_pendingRaidStartPeer)) return false;
         _pendingRaidStartPeer = null;
         return true;
     }
@@ -119,11 +182,42 @@ internal static class FikaImpactNetwork
     private static void BroadcastConfiguration()
     {
         if (_manager == null || !RagdollCoordinator.IsNetworkAuthority || (!_configurationDirty && !_configurationBroadcastPending)) return;
-        RuptureHelloPacket hello = CreateHello();
+        RuptureHandshake hello = CreateHello();
+        bool framed = false;
         foreach (PeerState peer in Peers.Values)
-            if (peer.Session != null) _manager.SendDataToPeer(ref hello, DeliveryMethod.ReliableOrdered, peer.Peer);
+        {
+            if (peer.Status != PeerStatus.Compatible || peer.Peer.ConnectionState != ConnectionState.Connected) continue;
+            if (!framed) { FrameHandshake(RawWriter, in hello); framed = true; }
+            _rawSender(peer.Peer, RawWriter);
+        }
         _configurationBroadcastPending = false;
     }
+
+    /// <summary>Lays out a handshake as stock Fika's receive paths expect to skip it; see <see cref="HandshakeMarker"/>.</summary>
+    private static void FrameHandshake(NetDataWriter writer, in RuptureHandshake hello)
+    {
+        FrameMarker(writer);
+        hello.Write(writer);
+    }
+
+    private static void FrameMarker(NetDataWriter writer)
+    {
+        writer.Reset();
+        // Fika clients prefix every message with the relay flag; the server's messages have none.
+        if (!RagdollCoordinator.IsNetworkAuthority) writer.Put(false);
+        writer.Put(HandshakeMarker);
+    }
+
+    /// <summary>Tells a peer this side no longer treats it as compatible; see <see cref="RejectProtocol"/>.</summary>
+    private static void SendTerminal(NetPeer peer)
+    {
+        if (peer.ConnectionState != ConnectionState.Connected) return;
+        FrameMarker(RawWriter);
+        RawWriter.Put(RejectProtocol);
+        _rawSender(peer, RawWriter);
+    }
+
+    private static void SendRaw(NetPeer peer, NetDataWriter writer) => peer.Send(writer.AsReadOnlySpan(), DeliveryMethod.ReliableOrdered);
 
     internal static void Subscribe()
     {
@@ -136,7 +230,11 @@ internal static class FikaImpactNetwork
         FikaEventDispatcher.UnsubscribeEvent<FikaNetworkManagerDestroyedEvent>(Destroyed);
         Reset();
     }
-    private static void Destroyed(FikaNetworkManagerDestroyedEvent _) => Reset();
+    private static void Destroyed(FikaNetworkManagerDestroyedEvent evt)
+    {
+        // A replaced manager can be reported destroyed after its successor registered; that must not wipe the new session.
+        if (_manager == null || ReferenceEquals(evt.Manager, _manager)) Reset();
+    }
     internal static void Register(IFikaNetworkManager manager)
     {
         Reset();
@@ -144,15 +242,16 @@ internal static class FikaImpactNetwork
         SelectConfigurationSource(FikaBackendUtils.IsHeadless);
         if (_forceHeadlessConfiguration) RupturePlugin.Log.Initialization("RPT headless uses its own synchronized settings; requester settings are ignored.");
         _session = Guid.NewGuid().ToString("N");
+        // The legacy packet type is registered only so an older Rupture's hello is consumed instead of failing the parse.
         if (RagdollCoordinator.IsNetworkAuthority)
         {
-            manager.RegisterPacket<RuptureHelloPacket, NetPeer>(Hello);
+            manager.RegisterPacket<RuptureHelloPacket, NetPeer>((_, peer) => LegacyHello(peer));
             manager.RegisterPacket<RuptureDamageEnvelope, NetPeer>(ReceiveDamage);
             manager.RegisterPacket<RuptureImpactStatePacket, NetPeer>(ReceiveState);
         }
         else
         {
-            manager.RegisterPacket<RuptureHelloPacket>(packet => Hello(packet, _serverPeer));
+            manager.RegisterPacket<RuptureHelloPacket>(_ => LegacyHello(_serverPeer));
             manager.RegisterPacket<RuptureDamageEnvelope>(packet => ReceiveDamage(packet, null));
             manager.RegisterPacket<BotSeverPacket>(ReceiveBotSever);
         }
@@ -160,56 +259,139 @@ internal static class FikaImpactNetwork
     private static void Connected(PeerConnectedEvent evt)
     {
         if (!ReferenceEquals(evt.NetworkManager, _manager)) return;
-        Peers[evt.Peer.Id] = new PeerState { Peer = evt.Peer, Deadline = Time.realtimeSinceStartup + 15f };
-        if (!RagdollCoordinator.IsNetworkAuthority) _serverPeer = evt.Peer;
-        RuptureHelloPacket hello = CreateHello();
-        _manager.SendDataToPeer(ref hello, DeliveryMethod.ReliableOrdered, evt.Peer);
+        Peers[evt.Peer.Id] = new PeerState { Peer = evt.Peer };
+        if (!RagdollCoordinator.IsNetworkAuthority)
+        {
+            // A new server connection is a new network session: nothing resolved about the previous host applies to it.
+            _serverPeer = evt.Peer; _localOnly = false; Received.Clear();
+        }
+        RuptureHandshake hello = CreateHello();
+        FrameHandshake(RawWriter, in hello);
+        _rawSender(evt.Peer, RawWriter);
     }
     internal static bool IsRemoteVictim(string profileId)
     {
         foreach (PeerState peer in Peers.Values)
-            if (peer.Peer.Player?.ProfileId == profileId) return true;
+            if (peer.Status == PeerStatus.Compatible && peer.Peer.Player?.ProfileId == profileId) return true;
         return false;
     }
     internal static bool Compatible(int protocol, string version) => protocol == Protocol && version == Version;
-    private static void Hello(RuptureHelloPacket packet, NetPeer peer)
+
+    private static PeerStatus StatusOf(NetPeer peer) =>
+        peer != null && Peers.TryGetValue(peer.Id, out PeerState state) && ReferenceEquals(state.Peer, peer) ? state.Status : PeerStatus.Pending;
+
+    /// <summary>Whether the peer, or the server when null, completed a compatible handshake.</summary>
+    internal static bool IsCompatible(NetPeer peer) => peer == null ? ServerCompatible : StatusOf(peer) == PeerStatus.Compatible;
+
+    /// <summary>
+    /// Next status after a handshake result and/or the deadline. Incompatible is final, so a late valid hello cannot
+    /// revive a peer already treated as having no Rupture; a compatible peer only falls back on an invalid hello.
+    /// </summary>
+    internal static PeerStatus ResolvePeerStatus(PeerStatus current, HandshakeOutcome outcome, bool deadlinePassed)
     {
-        if (peer == null) return;
-        if (!Compatible(packet.Protocol, packet.Version) || packet.Session?.Length != 32)
+        if (current == PeerStatus.Incompatible) return current;
+        if (outcome == HandshakeOutcome.Invalid) return PeerStatus.Incompatible;
+        if (current == PeerStatus.Compatible) return current;
+        if (outcome == HandshakeOutcome.Valid) return PeerStatus.Compatible;
+        return deadlinePassed ? PeerStatus.Incompatible : PeerStatus.Pending;
+    }
+
+    /// <summary>
+    /// How one connected peer receives a damage event. Only a compatible peer gets the Rupture envelope (and only when
+    /// its sample is trusted); every other peer gets the stock packet so nobody loses damage.
+    /// </summary>
+    internal static DamageRoute RouteDamage(PeerStatus status, bool connected, bool ignored, bool envelopeTrusted)
+    {
+        if (!connected || ignored) return DamageRoute.None;
+        return status == PeerStatus.Compatible && envelopeTrusted ? DamageRoute.Envelope : DamageRoute.Stock;
+    }
+
+    /// <summary>Whether a pending handshake that has been waiting <paramref name="waited"/> counted seconds is out of time.</summary>
+    internal static bool HandshakeExpired(float waited) => waited > HandshakeSeconds;
+
+    /// <summary>Adds one frame to a pending handshake's wait, counting at most <see cref="MaxCountedFrame"/> of it.</summary>
+    internal static float AdvanceHandshakeWait(float waited, float deltaTime) => waited + Math.Min(Math.Max(deltaTime, 0f), MaxCountedFrame);
+
+    private static void ApplyStatus(PeerState state, HandshakeOutcome outcome, bool deadlinePassed, string reason, bool notify = true)
+    {
+        PeerStatus next = ResolvePeerStatus(state.Status, outcome, deadlinePassed);
+        if (next == state.Status) return;
+        state.Status = next;
+        if (next != PeerStatus.Incompatible) return;
+        if (!RagdollCoordinator.IsNetworkAuthority && ReferenceEquals(state.Peer, _serverPeer))
         {
-            Reject(peer, "Rupture protocol/version mismatch. Every peer must install Rupture " + Version + " (impact protocol " + Protocol + ").");
-            return;
+            _localOnly = true;
+            RuptureConfiguration.RestoreLocal();
+            RupturePlugin.Log.LogWarning("RPT host has no compatible Rupture " + Version + " (" + reason +
+                "); running locally, visuals are not synchronized.");
         }
-        if (!Peers.TryGetValue(peer.Id, out PeerState state)) return;
-        if (state.Session != null && state.Session != packet.Session) { Reject(peer, "Rupture session changed without reconnecting."); return; }
-        if (RagdollCoordinator.IsNetworkAuthority)
+        else RupturePlugin.Log.LogWarning("RPT peer has no compatible Rupture " + Version + " (" + reason +
+            "); Rupture visuals are not synchronized with it.");
+        // The other side may already consider this side compatible and would keep waiting for traffic that never comes.
+        if (notify) SendTerminal(state.Peer);
+    }
+
+    private static void LegacyHello(NetPeer peer)
+    {
+        if (peer != null && Peers.TryGetValue(peer.Id, out PeerState state))
+            ApplyStatus(state, HandshakeOutcome.Invalid, false, "it uses the pre-1.5.4 handshake");
+    }
+
+    /// <summary>
+    /// Entry for a raw handshake the Fika receive prefix has already framed off. Never throws: an exception escaping
+    /// the prefix would abandon the rest of the pending Fika event chain.
+    /// </summary>
+    internal static void ReceiveRaw(NetPeer peer, NetDataReader reader)
+    {
+        try { ReceiveHandshake(peer, RuptureHandshake.Read(reader)); }
+        catch (Exception exception)
         {
-            if (packet.IsHeadlessRequester || packet.ConfigurationRevision != 0 || packet.VisualConfiguration != null)
-            {
-                bool first = _requesterSession == null && !_forceHeadlessConfiguration;
-                bool started = Singleton<IFikaGame>.Instantiated && Singleton<IFikaGame>.Instance.GameController?.RaidStarted == true;
-                if (!ApplyRequesterConfiguration(packet, FikaBackendUtils.IsHeadless, started))
-                { Reject(peer, "Invalid Rupture headless requester configuration."); return; }
-                if (first) RupturePlugin.Log.Initialization("RPT headless adopted the raid requester's synchronized settings; overrides are temporary.");
-            }
+            Warn("Malformed Rupture handshake: " + exception.Message);
+            if (peer != null && Peers.TryGetValue(peer.Id, out PeerState state))
+                ApplyStatus(state, HandshakeOutcome.Invalid, false, "malformed handshake");
         }
-        else
+    }
+
+    private static void ReceiveHandshake(NetPeer peer, RuptureHandshake packet)
+    {
+        if (peer == null || !Peers.TryGetValue(peer.Id, out PeerState state) || !ReferenceEquals(state.Peer, peer) ||
+            state.Status == PeerStatus.Incompatible) return;
+        bool authority = RagdollCoordinator.IsNetworkAuthority;
+        if (!authority && !ReferenceEquals(peer, _serverPeer)) return;
+        string failure = ValidateHandshake(state, packet, authority);
+        if (failure != null) { ApplyStatus(state, HandshakeOutcome.Invalid, false, failure, packet.Protocol != RejectProtocol); return; }
+        if (!authority)
         {
-            if (!ReferenceEquals(peer, _serverPeer)) return;
-            if (packet.IsHeadlessRequester || packet.ConfigurationRevision == 0 || packet.VisualConfiguration == null)
-            { Reject(peer, "Rupture authority did not provide visual configuration."); return; }
             if (packet.ConfigurationRevision <= state.ConfigurationRevision) return;
-            if (!RuptureConfiguration.ApplyHostVisuals(packet.VisualConfiguration))
-            { Reject(peer, "Invalid Rupture authority visual configuration."); return; }
             state.ConfigurationRevision = packet.ConfigurationRevision;
         }
         state.Session = packet.Session;
+        ApplyStatus(state, HandshakeOutcome.Valid, false, null);
     }
-    private static void Reject(NetPeer peer, string reason)
+
+    /// <summary>Checks the hello and applies its configuration effect; returns the incompatibility reason or null.</summary>
+    private static string ValidateHandshake(PeerState state, RuptureHandshake packet, bool authority)
     {
-        RupturePlugin.Log.LogError(reason);
-        peer.Disconnect(System.Text.Encoding.UTF8.GetBytes(reason));
+        if (packet.Protocol == RejectProtocol) return "the peer reports no compatible Rupture";
+        if (!Compatible(packet.Protocol, packet.Version))
+            return "peer runs Rupture " + (packet.Version ?? "?") + " (protocol " + packet.Protocol + ")";
+        if (packet.Session?.Length != 32) return "invalid session";
+        if (state.Session != null && state.Session != packet.Session) return "session changed without reconnecting";
+        if (authority)
+        {
+            if (!packet.IsHeadlessRequester && packet.ConfigurationRevision == 0 && packet.VisualConfiguration == null) return null;
+            bool first = _requesterSession == null && !_forceHeadlessConfiguration;
+            bool started = Singleton<IFikaGame>.Instantiated && Singleton<IFikaGame>.Instance.GameController?.RaidStarted == true;
+            if (!ApplyRequesterConfiguration(packet, FikaBackendUtils.IsHeadless, started)) return "invalid headless requester configuration";
+            if (first) RupturePlugin.Log.Initialization("RPT headless adopted the raid requester's synchronized settings; overrides are temporary.");
+            return null;
+        }
+        if (packet.IsHeadlessRequester || packet.ConfigurationRevision == 0 || packet.VisualConfiguration == null)
+            return "authority did not provide visual configuration";
+        if (packet.ConfigurationRevision <= state.ConfigurationRevision) return null;
+        return RuptureConfiguration.ApplyHostVisuals(packet.VisualConfiguration) ? null : "invalid authority visual configuration";
     }
+
     internal static bool AcceptSequence(Dictionary<string, uint> received, string session, uint sequence)
     {
         if (string.IsNullOrEmpty(session) || session.Length != 32 || sequence == 0) return false;
@@ -217,12 +399,51 @@ internal static class FikaImpactNetwork
         received[session] = sequence;
         return true;
     }
-    private static bool Accept(string session, uint sequence, NetPeer peer)
+
+    /// <summary>
+    /// Whether the sender (the server when null) completed the handshake for exactly this session. For packets the
+    /// server itself originates; a client receiving a forwarded client packet checks <see cref="ServerCompatible"/> instead.
+    /// </summary>
+    private static bool SenderCompatible(NetPeer peer, string session)
     {
-        if (_manager == null) return false;
-        if (peer != null && (!Peers.TryGetValue(peer.Id, out PeerState state) || state.Session != session)) return false;
-        if (peer == null && (_serverPeer == null || !Peers.TryGetValue(_serverPeer.Id, out PeerState server) || server.Session == null)) return false;
-        return AcceptSequence(Received, session, sequence);
+        if (peer == null) return ServerCompatible && Peers[_serverPeer.Id].Session == session;
+        return Peers.TryGetValue(peer.Id, out PeerState state) && ReferenceEquals(state.Peer, peer) &&
+            state.Status == PeerStatus.Compatible && state.Session == session;
+    }
+
+    /// <summary>
+    /// Whether a damage envelope's Rupture context may be used. On a client (<paramref name="peer"/> null) the host
+    /// forwards only envelopes it trusted, and they carry the originating client's session, so the host's own
+    /// compatibility is what counts there; the host checks the sending client's exact session.
+    /// </summary>
+    private static bool EnvelopeTrusted(NetPeer peer, string session) => peer == null ? ServerCompatible : SenderCompatible(peer, session);
+
+    private static bool Accept(string session, uint sequence, NetPeer peer) =>
+        _manager != null && SenderCompatible(peer, session) && AcceptSequence(Received, session, sequence);
+
+    /// <summary>
+    /// Sends one Rupture packet to every compatible peer except <paramref name="peerToIgnore"/>. A peer without a
+    /// compatible Rupture would fail to parse the packet, so it never receives one. Allocation-free.
+    /// </summary>
+    internal static void Broadcast<T>(ref T packet, DeliveryMethod deliveryMethod, NetPeer peerToIgnore = null) where T : INetSerializable
+    {
+        IFikaNetworkManager manager = _manager;
+        if (manager == null) return;
+        foreach (PeerState state in Peers.Values)
+        {
+            if (state.Status != PeerStatus.Compatible || ReferenceEquals(state.Peer, peerToIgnore) ||
+                state.Peer.ConnectionState != ConnectionState.Connected) continue;
+            manager.SendDataToPeer(ref packet, deliveryMethod, state.Peer);
+        }
+    }
+
+    /// <summary>
+    /// Client to server, and only when the server is compatible. Impact state packets flow in this direction only:
+    /// clients register no handler for them, and Fika fails to parse a packet type its receiver never registered.
+    /// </summary>
+    private static void SendToServer<T>(ref T packet, DeliveryMethod deliveryMethod) where T : INetSerializable
+    {
+        if (_manager != null && !RagdollCoordinator.IsNetworkAuthority && ServerCompatible) _manager.SendData(ref packet, deliveryMethod);
     }
 
     // Exact signature of the IFikaNetworkManager call being replaced, including its receiver.
@@ -234,18 +455,98 @@ internal static class FikaImpactNetwork
             manager.SendPlayerPacket(in damage, netId, deliveryMethod, broadcast, peerToIgnore);
             return;
         }
-        NetDataWriter writer = new NetDataWriter();
-        writer.Put(netId);
-        damage.Serialize(writer);
-        RuptureDamageEnvelope envelope = new RuptureDamageEnvelope { Session = _session, Sequence = ++_sequence,
-            Sample = ImpactStateService.Current, Damage = writer.CopyData() };
-        if (manager is FikaServer server) server.SendData(ref envelope, DeliveryMethod.ReliableOrdered, peerToIgnore);
-        else manager.SendData(ref envelope, DeliveryMethod.ReliableOrdered, broadcast: false);
+        if (manager is FikaServer server)
+        {
+            SendServerDamage(server, in damage, netId, deliveryMethod, peerToIgnore);
+            return;
+        }
+        if (!ServerCompatible)
+        {
+            manager.SendPlayerPacket(in damage, netId, deliveryMethod, broadcast, peerToIgnore);
+            return;
+        }
+        RuptureDamageEnvelope envelope = MakeEnvelope(in damage, netId);
+        manager.SendData(ref envelope, DeliveryMethod.ReliableOrdered, broadcast: false);
+    }
+
+    private static RuptureDamageEnvelope MakeEnvelope(in DamagePacket damage, int netId)
+    {
+        EnvelopeWriter.Reset();
+        EnvelopeWriter.Put(netId);
+        damage.Serialize(EnvelopeWriter);
+        return new RuptureDamageEnvelope { Session = _session, Sequence = ++_sequence,
+            Sample = ImpactStateService.Current, Damage = EnvelopeWriter.CopyData() };
+    }
+
+    /// <summary>
+    /// The stock player message exactly as <c>FikaServer.SendPlayerPacket</c> frames it. With <paramref name="embedded"/>
+    /// (an envelope's victim ID followed by <c>DamagePacket.Serialize</c> output) the body is appended here;
+    /// otherwise the caller serializes the packet itself.
+    /// </summary>
+    private static void FrameStockDamage(int netId, EPlayerPacketType type, byte[] embedded)
+    {
+        StockWriter.Reset();
+        StockWriter.PutEnum(NetworkUtils.EPacketType.Player);
+        StockWriter.Put(netId);
+        StockWriter.PutEnum(type);
+        if (embedded != null) StockWriter.Put(new ReadOnlySpan<byte>(embedded, sizeof(int), embedded.Length - sizeof(int)));
+    }
+
+    /// <summary>Host-originated damage: envelope for compatible peers, the unmodified stock packet for everyone else.</summary>
+    private static void SendServerDamage(FikaServer server, in DamagePacket damage, int netId, DeliveryMethod deliveryMethod, NetPeer peerToIgnore)
+    {
+        NetManager transport = server.NetServer;
+        if (transport == null) return;
+        RuptureDamageEnvelope envelope = default;
+        bool envelopeReady = false, stockReady = false;
+        foreach (NetPeer peer in transport)
+        {
+            DamageRoute route = RouteDamage(StatusOf(peer), peer.ConnectionState == ConnectionState.Connected,
+                ReferenceEquals(peer, peerToIgnore), true);
+            if (route == DamageRoute.Envelope)
+            {
+                if (!envelopeReady) { envelope = MakeEnvelope(in damage, netId); envelopeReady = true; }
+                server.SendDataToPeer(ref envelope, DeliveryMethod.ReliableOrdered, peer);
+            }
+            else if (route == DamageRoute.Stock)
+            {
+                if (!stockReady) { FrameStockDamage(netId, damage.Type, null); damage.Serialize(StockWriter); stockReady = true; }
+                peer.Send(StockWriter.AsReadOnlySpan(), deliveryMethod);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Relays a client's damage to the other peers. The envelope goes to compatible peers only when its sender was
+    /// trusted; the others get the stock packet rebuilt around the embedded stock bytes.
+    /// </summary>
+    private static void ForwardDamage(FikaServer server, NetPeer sender, bool trusted, in RuptureDamageEnvelope envelope, int netId, EPlayerPacketType type)
+    {
+        NetManager transport = server.NetServer;
+        if (transport == null) return;
+        RuptureDamageEnvelope forward = envelope;
+        bool stockReady = false;
+        foreach (NetPeer peer in transport)
+        {
+            DamageRoute route = RouteDamage(StatusOf(peer), peer.ConnectionState == ConnectionState.Connected,
+                ReferenceEquals(peer, sender), trusted);
+            if (route == DamageRoute.Envelope) server.SendDataToPeer(ref forward, DeliveryMethod.ReliableOrdered, peer);
+            else if (route == DamageRoute.Stock)
+            {
+                if (!stockReady) { FrameStockDamage(netId, type, forward.Damage); stockReady = true; }
+                peer.Send(StockWriter.AsReadOnlySpan(), DeliveryMethod.ReliableOrdered);
+            }
+        }
     }
 
     private static void ReceiveDamage(RuptureDamageEnvelope envelope, NetPeer peer)
     {
-        if (!Accept(envelope.Session, envelope.Sequence, peer)) return;
+        if (_manager == null) return;
+        // Damage is stock game state and must never be lost: a sender this side has not resolved as compatible
+        // (asymmetric handshake, local-only mode) is still executed, just without Rupture context.
+        // A host forwards only envelopes it trusted, and they carry the originating client's session rather than the host's.
+        bool trusted = EnvelopeTrusted(peer, envelope.Session);
+        if (trusted && !AcceptSequence(Received, envelope.Session, envelope.Sequence)) return;
         if (envelope.Damage == null || envelope.Damage.Length > 2048) { Warn("Rejected invalid Rupture damage payload length."); return; }
         ImpactSample previous = ImpactStateService.Current;
         try
@@ -253,12 +554,11 @@ internal static class FikaImpactNetwork
             NetDataReader reader = new NetDataReader(envelope.Damage);
             int netId = reader.GetInt();
             DamagePacket damage = new DamagePacket(reader);
-            if (reader.AvailableBytes != 0 || !UsesDamageEnvelope(damage.DamageType) ||
-                !Finite(envelope.Sample.MasterOrigin)) return;
+            if (reader.AvailableBytes != 0 || !UsesDamageEnvelope(damage.DamageType)) return;
             if (peer != null && (peer.Player == null || !damage.ProfileId.HasValue || damage.ProfileId.Value.ToString() != peer.Player.ProfileId)) return;
             if (peer != null && _manager is FikaServer server)
-                server.SendData(ref envelope, DeliveryMethod.ReliableOrdered, peer);
-            ImpactStateService.Current = envelope.Sample;
+                ForwardDamage(server, peer, trusted, in envelope, netId, damage.Type);
+            if (trusted && Finite(envelope.Sample.MasterOrigin)) ImpactStateService.Current = envelope.Sample;
             // This is the same lookup/Execute path as Fika's HandlePlayerPacket callback.
             // Observed instances do not apply the damage; its owner does.
             if (_manager.CoopHandler?.Players.TryGetValue(netId, out FikaPlayer player) == true) damage.Execute(player);
@@ -277,7 +577,7 @@ internal static class FikaImpactNetwork
 
     internal static void SendDeath(Player player, ImpactStateService.VictimState state, EFT.Ballistics.DamageInfo damage, EBodyPart part, ImpactSample sample)
     {
-        if (_manager == null) return;
+        if (_manager == null || RagdollCoordinator.IsNetworkAuthority || !ServerCompatible) return;
         // Core has already stripped non-projectile momentum while retaining a
         // validated blast origin, including an explicitly known world zero.
         RuptureImpactStatePacket packet = MakeState(player, part, sample, damage.HitPoint, damage.Direction);
@@ -287,7 +587,7 @@ internal static class FikaImpactNetwork
         packet.MasterOrigin = DeathMasterOrigin(damage, sample);
         packet.LeftArm = state.Limbs[0].Total; packet.RightArm = state.Limbs[1].Total;
         packet.LeftLeg = state.Limbs[2].Total; packet.RightLeg = state.Limbs[3].Total;
-        _manager.SendData(ref packet, DeliveryMethod.ReliableOrdered);
+        SendToServer(ref packet, DeliveryMethod.ReliableOrdered);
     }
     private static RuptureImpactStatePacket MakeState(Player player, EBodyPart part, ImpactSample sample, Vector3 point, Vector3 direction) =>
         new RuptureImpactStatePacket { Session = _session, Sequence = ++_sequence, ProfileId = player.ProfileId,
@@ -297,7 +597,8 @@ internal static class FikaImpactNetwork
             PlayerId = target.PlayerId, Part = part, Sample = sample, Point = point, Direction = direction };
     internal static void SendCorpse(CorpseInteractionTarget target, EBodyPart part, ImpactSample sample, Vector3 point, Vector3 direction, float penetration = 0f)
     {
-        if (_manager == null) return;
+        // Only a client with a compatible host has somebody to tell; do not queue state that can never be sent.
+        if (_manager == null || RagdollCoordinator.IsNetworkAuthority || !ServerCompatible) return;
         RuptureImpactStatePacket packet = MakeCorpseState(target, part, sample, point, direction);
         packet.Operation = ImpactStateOperation.Corpse; packet.DeathSequence = target.DeathSequence; packet.Penetration = penetration;
         // Allocate the wire sequence only when the identity is ready to send.
@@ -312,18 +613,17 @@ internal static class FikaImpactNetwork
         // A falling snapshot carries up to 32 bone hierarchy paths and routinely exceeds LiteNetLib's
         // 1023-byte unfragmented limit, so DeliveryMethod.Unreliable throws TooBigPacketException.
         // ReliableUnordered fragments without head-of-line blocking; receivers drop stale PoseSequence values.
-        _manager.SendData(ref packet, unreliable ? DeliveryMethod.ReliableUnordered : DeliveryMethod.ReliableOrdered);
+        Broadcast(ref packet, unreliable ? DeliveryMethod.ReliableUnordered : DeliveryMethod.ReliableOrdered);
     }
     private static void ReceiveBotSever(BotSeverPacket packet)
     {
-        if (RagdollCoordinator.IsNetworkAuthority || _serverPeer == null ||
-            !Peers.TryGetValue(_serverPeer.Id, out PeerState peer) || peer.Session == null || peer.Session != packet.Session) return;
+        if (RagdollCoordinator.IsNetworkAuthority || !SenderCompatible(null, packet.Session)) return;
         Health.BotSeverStateService.Receive(packet.Data);
     }
     private static void SendCorpsePacket(RuptureImpactStatePacket packet)
     {
         packet.Session = _session; packet.Sequence = ++_sequence;
-        _manager.SendData(ref packet, DeliveryMethod.ReliableOrdered);
+        SendToServer(ref packet, DeliveryMethod.ReliableOrdered);
     }
     internal static void DeferCorpse(CorpseInteractionTarget target, EBodyPart part, ImpactSample sample, Vector3 point, Vector3 direction, float penetration = 0f)
     {
@@ -361,22 +661,22 @@ internal static class FikaImpactNetwork
     }
     internal static void Update()
     {
-        float now = Time.realtimeSinceStartup;
+        float now = Time.realtimeSinceStartup, frame = Time.unscaledDeltaTime;
         Disconnected.Clear();
         foreach (var pair in Peers)
         {
-            if (pair.Value.Peer.ConnectionState != ConnectionState.Connected) { Disconnected.Add(pair.Key); continue; }
-            if (pair.Value.Session == null && now > pair.Value.Deadline)
-            {
-                Reject(pair.Value.Peer, "Rupture handshake timed out. Install Rupture " + Version + " on every peer.");
-                Disconnected.Add(pair.Key);
-            }
+            PeerState state = pair.Value;
+            if (state.Peer.ConnectionState != ConnectionState.Connected) { Disconnected.Add(pair.Key); continue; }
+            if (state.Status != PeerStatus.Pending) continue;
+            state.Waited = AdvanceHandshakeWait(state.Waited, frame);
+            if (HandshakeExpired(state.Waited))
+                ApplyStatus(state, HandshakeOutcome.None, true, "no Rupture handshake within " + HandshakeSeconds + " s");
         }
         foreach (int id in Disconnected) Peers.Remove(id);
         if (_serverPeer != null && _serverPeer.ConnectionState != ConnectionState.Connected)
         {
             RuptureConfiguration.RestoreLocal();
-            _serverPeer = null;
+            _serverPeer = null; _localOnly = false;
         }
         BroadcastConfiguration();
         // Queue the authority snapshot before releasing a start request, including
@@ -458,10 +758,11 @@ internal static class FikaImpactNetwork
     internal static void Reset()
     {
         Peers.Clear(); Received.Clear(); Pending.Clear(); Disconnected.Clear();
-        _manager = null; _serverPeer = null; _sequence = 0; _warnings = 0;
+        RawWriter.Reset(); StockWriter.Reset(); EnvelopeWriter.Reset();
+        _manager = null; _serverPeer = null; _session = null; _sequence = 0; _warnings = 0;
         _configurationRevision = 0; _visualConfiguration = null;
         _requesterSession = null; _pendingRaidStartPeer = null;
-        _forceHeadlessConfiguration = false;
+        _forceHeadlessConfiguration = false; _localOnly = false;
         _configurationDirty = true; _configurationBroadcastPending = false;
         RuptureConfiguration.RestoreLocal();
         Health.BotSeverStateService.Reset();

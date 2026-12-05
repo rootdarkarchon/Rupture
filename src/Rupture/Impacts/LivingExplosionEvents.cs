@@ -8,6 +8,7 @@ namespace Rupture.Impacts;
 // No guessed radius or unlimited-range fragment severing when metadata is absent.
 internal static class LivingExplosionEvents
 {
+    private const float Lifetime = 15f;
     private readonly struct Blast
     {
         internal readonly long Sequence;
@@ -15,7 +16,7 @@ internal static class LivingExplosionEvents
         internal readonly float Radius, Expires;
         internal readonly string Weapon;
         internal Blast(long sequence, Vector3 center, float radius, string weapon, float now)
-        { Sequence = sequence; Center = center; Radius = radius; Weapon = weapon; Expires = now + 15f; }
+        { Sequence = sequence; Center = center; Radius = radius; Weapon = weapon; Expires = now + Lifetime; }
     }
     private static readonly List<Blast> Blasts = new List<Blast>();
     internal static void Register(string weapon) => RegisterAt(weapon, Time.realtimeSinceStartup);
@@ -56,6 +57,25 @@ internal static class LivingExplosionEvents
         }
         if (match < 0) return false;
         Blast resolved = Blasts[match]; sequence = resolved.Sequence; center = resolved.Center; radius = resolved.Radius; return true;
+    }
+    /// <summary>
+    /// The recent registered blast whose native radius covers <paramref name="position"/>, nearest center first. A local-only client has
+    /// no damage envelope to say which blast killed a victim, so the nearest covering one stands in for it.
+    /// </summary>
+    internal static bool TryFindNearest(Vector3 position, float now, out Vector3 center)
+    {
+        center = default;
+        if (!ExplosionSeverPolicy.Finite(position)) return false;
+        float best = float.MaxValue;
+        for (int i = 0; i < Blasts.Count; i++)
+        {
+            Blast blast = Blasts[i];
+            float distance = (blast.Center - position).magnitude;
+            // Expires is registration time plus the blast lifetime.
+            if (distance >= best || !ObservedDeathPolicy.BlastCovers(now - (blast.Expires - Lifetime), distance, blast.Radius)) continue;
+            best = distance; center = blast.Center;
+        }
+        return best != float.MaxValue;
     }
     private static void Prune(float now)
     {

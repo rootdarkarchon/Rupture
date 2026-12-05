@@ -23,14 +23,16 @@ internal static class HeadlessConfigurationTests
     {
         Type configuration = core.GetType("Rupture.RuptureConfiguration", true);
         Type network = bridge.GetType("Rupture.Impacts.FikaImpactNetwork", true);
-        Type hello = bridge.GetType("Rupture.Impacts.RuptureHelloPacket", true);
+        Type hello = bridge.GetType("Rupture.Impacts.RuptureHandshake", true);
+        int protocol = (int)network.GetField("Protocol", Flags).GetRawConstantValue();
+        Type statusType = network.GetNestedType("PeerStatus", Flags);
         object Call(string method, params object[] args) => network.GetMethod(method, Flags).Invoke(null, args);
         string[] Capture() => (string[])configuration.GetMethod("CaptureVisuals", Flags).Invoke(null, null);
         void Reset() => Call("Reset");
         object Packet(string session, string[] values, bool requester = true, uint revision = 0)
         {
             object packet = Activator.CreateInstance(hello);
-            hello.GetField("Protocol").SetValue(packet, 16);
+            hello.GetField("Protocol").SetValue(packet, protocol);
             hello.GetField("Version").SetValue(packet, bridge.GetName().Version.ToString(3));
             hello.GetField("Session").SetValue(packet, session);
             hello.GetField("IsHeadlessRequester").SetValue(packet, requester);
@@ -40,9 +42,9 @@ internal static class HeadlessConfigurationTests
         }
         object Roundtrip(object packet)
         {
-            var writer = new NetDataWriter(); ((INetSerializable)packet).Serialize(writer);
-            object decoded = Activator.CreateInstance(hello);
-            var reader = new NetDataReader(writer.CopyData()); ((INetSerializable)decoded).Deserialize(reader);
+            var writer = new NetDataWriter(); hello.GetMethod("Write").Invoke(packet, new object[] { writer });
+            var reader = new NetDataReader(writer.CopyData());
+            object decoded = hello.GetMethod("Read").Invoke(null, new object[] { reader });
             Check(reader.AvailableBytes == 0, "headless hello consumes its exact wire payload");
             return decoded;
         }
@@ -54,6 +56,8 @@ internal static class HeadlessConfigurationTests
         var config = new ConfigFile(path, false) { SaveOnConfigSet = false };
         var runtimeProperty = core.GetType("Rupture.MultiplayerRuntime", true).GetProperty("Current", Flags);
         object previousRuntime = runtimeProperty.GetValue(null);
+        object previousRawSender = network.GetField("_rawSender", Flags).GetValue(null);
+        using var log = MixedSessionTests.CaptureLog(core, new List<string>());
         bool previousHeadless = FikaBackendUtils.IsHeadless;
         bool previousHeadlessGame = FikaBackendUtils.IsHeadlessGame;
         bool previousRequester = FikaBackendUtils.IsHeadlessRequester;
@@ -117,6 +121,11 @@ internal static class HeadlessConfigurationTests
 
             var manager = HeadlessRecordingManager.Create();
             HeadlessRecordingManager.Sent.Clear();
+            HeadlessRawRecorder.Read = hello.GetMethod("Read");
+            HeadlessRawRecorder.Marker = (byte)network.GetField("HandshakeMarker", Flags).GetRawConstantValue();
+            HeadlessRawRecorder.Sent.Clear();
+            network.GetField("_rawSender", Flags).SetValue(null, Delegate.CreateDelegate(network.GetNestedType("RawSender", Flags),
+                typeof(HeadlessRawRecorder).GetMethod(nameof(HeadlessRawRecorder.Record))));
             network.GetField("_manager", Flags).SetValue(null, manager);
             network.GetField("_session", Flags).SetValue(null, new string('h', 32));
             var peers = (IDictionary)network.GetField("Peers", Flags).GetValue(null);
@@ -129,6 +138,8 @@ internal static class HeadlessConfigurationTests
                 object state = Activator.CreateInstance(stateType, true);
                 stateType.GetField("Peer", Flags).SetValue(state, peer);
                 stateType.GetField("Session", Flags).SetValue(state, session);
+                // A confirmed session means the peer completed its handshake; the rest are still pending.
+                if (session != null) stateType.GetField("Status", Flags).SetValue(state, Enum.Parse(statusType, "Compatible"));
                 peers.Add(id, state);
                 return peer;
             }
@@ -149,9 +160,9 @@ internal static class HeadlessConfigurationTests
             FikaBackendUtils.IsHeadless = true;
             runtimeProperty.SetValue(null, Activator.CreateInstance(bridge.GetType("Rupture.Fika.FikaRuntime", true), true));
             Call("BroadcastConfiguration");
-            Check(HeadlessRecordingManager.Sent.Count == 2 && HeadlessRecordingManager.Sent.Select(s => s.Peer.Id).OrderBy(id => id).SequenceEqual(new[] { 1, 2 }) &&
-                HeadlessRecordingManager.Sent.All(s => s.Delivery == DeliveryMethod.ReliableOrdered &&
-                    !(bool)hello.GetField("IsHeadlessRequester").GetValue(s.Packet) &&
+            Check(HeadlessRawRecorder.Sent.Count == 2 && HeadlessRawRecorder.Sent.Select(s => s.Peer.Id).OrderBy(id => id).SequenceEqual(new[] { 1, 2 }) &&
+                HeadlessRecordingManager.Sent.Count == 0 &&
+                HeadlessRawRecorder.Sent.All(s => !(bool)hello.GetField("IsHeadlessRequester").GetValue(s.Packet) &&
                     (uint)hello.GetField("ConfigurationRevision").GetValue(s.Packet) > 0 &&
                     ((string[])hello.GetField("VisualConfiguration").GetValue(Roundtrip(s.Packet))).SequenceEqual(requested)),
                 "headless relays adopted settings as authority to requester and other compatible clients");
@@ -161,7 +172,7 @@ internal static class HeadlessConfigurationTests
                 !(bool)Call("TakePendingRaidStart"), "unconfirmed peers cannot start a raid even after settings adoption");
             network.GetField("_pendingRaidStartPeer", Flags).SetValue(null, null);
             Call("BroadcastConfiguration");
-            Check(HeadlessRecordingManager.Sent.Count == 2, "unchanged requester settings are not broadcast every frame");
+            Check(HeadlessRawRecorder.Sent.Count == 2, "unchanged requester settings are not broadcast every frame");
 
             string[] other = (string[])requested.Clone(); other[5] = "7";
             Check(Adopt(Packet(new string('b', 32), other), started: true) &&
@@ -183,7 +194,7 @@ internal static class HeadlessConfigurationTests
             Call("SelectConfigurationSource", true);
             network.GetField("_manager", Flags).SetValue(null, manager);
             network.GetField("_session", Flags).SetValue(null, new string('h', 32));
-            HeadlessRecordingManager.Sent.Clear();
+            HeadlessRawRecorder.Sent.Clear();
             NetPeer forcedRequester = Peer(4, new string('a', 32));
             Peer(5, new string('b', 32));
             Check(Adopt(requester) && Adopt(Packet(new string('b', 32), invalid, requester: false, revision: 99), started: true) &&
@@ -192,8 +203,8 @@ internal static class HeadlessConfigurationTests
             Check(!(bool)Call("FilterRaidStart", true, forcedRequester) && !Ready(),
                 "forced headless start waits for its own settings broadcast rather than requester adoption");
             Call("BroadcastConfiguration");
-            Check(Ready() && (bool)Call("TakePendingRaidStart") && HeadlessRecordingManager.Sent.Count == 2 &&
-                HeadlessRecordingManager.Sent.All(s => ((string[])hello.GetField("VisualConfiguration").GetValue(s.Packet)).SequenceEqual(original)),
+            Check(Ready() && (bool)Call("TakePendingRaidStart") && HeadlessRawRecorder.Sent.Count == 2 &&
+                HeadlessRawRecorder.Sent.All(s => ((string[])hello.GetField("VisualConfiguration").GetValue(s.Packet)).SequenceEqual(original)),
                 "forced headless broadcasts its own settings to requester and other clients and releases start");
             config.Save();
             saved = new ConfigFile(path, true) { SaveOnConfigSet = false };
@@ -207,12 +218,31 @@ internal static class HeadlessConfigurationTests
             Check(!Ready() && Adopt(requester) && Capture().SequenceEqual(requested),
                 "disabling the force toggle restores requester adoption for the subsequent raid");
 
+            // A requester without a compatible Rupture can never deliver a snapshot, so the host must not wait for one forever.
+            Reset();
+            Call("SelectConfigurationSource", true);
+            network.GetField("_manager", Flags).SetValue(null, manager);
+            network.GetField("_session", Flags).SetValue(null, new string('h', 32));
+            HeadlessRawRecorder.Sent.Clear();
+            NetPeer vanilla = Peer(6, null);
+            Peer(7, new string('b', 32));
+            Check(!(bool)Call("FilterRaidStart", true, vanilla) && !(bool)Call("TakePendingRaidStart"),
+                "a start request waits while its peer has not completed the handshake");
+            peers[6].GetType().GetField("Status", Flags).SetValue(peers[6], Enum.Parse(statusType, "Incompatible"));
+            Check(!(bool)Call("TakePendingRaidStart") && (bool)network.GetField("_forceHeadlessConfiguration", Flags).GetValue(null) &&
+                Capture().SequenceEqual(original),
+                "an incompatible start requester switches the headless host to its own settings instead of waiting");
+            Call("BroadcastConfiguration");
+            Check(HeadlessRawRecorder.Sent.Count == 1 && HeadlessRawRecorder.Sent[0].Peer.Id == 7 && (bool)Call("TakePendingRaidStart"),
+                "own settings reach only compatible peers and then release the queued start");
+            Reset();
+
             using var binary = AssemblyDefinition.ReadAssembly(bridge.Location);
             var compiled = binary.MainModule.GetType(network.FullName);
             string[] Calls(string method) => compiled.Methods.Single(m => m.Name == method).Body.Instructions
                 .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToArray();
             var update = Calls("Update");
-            Check(Calls("Hello").Contains("ApplyRequesterConfiguration") &&
+            Check(Calls("ValidateHandshake").Contains("ApplyRequesterConfiguration") &&
                 Calls("Register").Contains("SelectConfigurationSource") &&
                 Calls("BeforeInformation").Contains("FilterRaidStart") &&
                 Array.IndexOf(update, "BroadcastConfiguration") < Array.IndexOf(update, "TakePendingRaidStart"),
@@ -226,6 +256,7 @@ internal static class HeadlessConfigurationTests
         finally
         {
             Reset();
+            network.GetField("_rawSender", Flags).SetValue(null, previousRawSender);
             ((ConfigEntryBase)configuration.GetProperty("ForceHeadlessConfiguration", Flags).GetValue(null)).BoxedValue = false;
             runtimeProperty.SetValue(null, previousRuntime);
             FikaBackendUtils.IsHeadless = previousHeadless;
@@ -235,6 +266,21 @@ internal static class HeadlessConfigurationTests
             clientTypeProperty.SetValue(null, previousClientType);
             if (File.Exists(path)) File.Delete(path);
         }
+    }
+}
+
+/// <summary>Stands in for the raw peer send of the Rupture handshake and decodes what the adapter would have written.</summary>
+public static class HeadlessRawRecorder
+{
+    public static readonly List<(object Packet, NetPeer Peer)> Sent = new();
+    public static MethodInfo Read;
+    public static byte Marker;
+    public static void Record(NetPeer peer, NetDataWriter writer)
+    {
+        byte[] bytes = writer.CopyData();
+        if (bytes.Length == 0 || bytes[0] != Marker) throw new InvalidOperationException("The authority frames a handshake as [marker][payload].");
+        var reader = new NetDataReader(bytes); reader.SkipBytes(1);
+        Sent.Add((Read.Invoke(null, new object[] { reader }), peer));
     }
 }
 

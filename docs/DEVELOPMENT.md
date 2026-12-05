@@ -69,7 +69,7 @@ See [limb calibration](Limb-Clothing-Folds.md) and the [clothing harness](../uni
 
 ## Packaging and publication boundary
 
-The current source version is 1.5.3, impact protocol 16, native physics ABI 10, corpse control API V1 and corpse handoff API V1. All multiplayer peers require the same Rupture build. Preserve configuration keys, wire order, public APIs and compatibility identifiers, including HollywoodFX's legacy GUID match.
+The current source version is 1.5.4, impact protocol 17, native physics ABI 10, corpse control API V1 and corpse handoff API V1. Synchronized Rupture effects require the same Rupture build on host/headless and clients; a peer on another build is treated as Incompatible and is not disconnected. Preserve configuration keys, wire order, public APIs and compatibility identifiers, including HollywoodFX's legacy GUID match.
 
 Packaging requires **Rupture itself to be a Git repository** because the script enumerates non-ignored files with `git ls-files`.
 

@@ -5,31 +5,15 @@ using UnityEngine;
 
 namespace Rupture.Impacts;
 
+/// <summary>
+/// Handshake of Rupture 1.5.3 and older, which sent it as a registered Fika packet. The type name keeps its wire
+/// identity (Fika hashes it) so a 1.5.x peer's hello is consumed here instead of raising a parse failure that would
+/// drop the rest of the receive chain. Whatever layout the old release used is skipped; the handler only records the peer as incompatible.
+/// </summary>
 internal struct RuptureHelloPacket : INetSerializable
 {
-    public int Protocol;
-    public string Version;
-    public string Session;
-    public bool IsHeadlessRequester;
-    public uint ConfigurationRevision;
-    public string[] VisualConfiguration;
-    public void Serialize(NetDataWriter writer)
-    {
-        writer.Put(Protocol); writer.Put(Version); writer.Put(Session); writer.Put(IsHeadlessRequester); writer.Put(ConfigurationRevision);
-        writer.Put((byte)(VisualConfiguration?.Length ?? 0));
-        if (VisualConfiguration != null) foreach (string value in VisualConfiguration) writer.Put(value);
-    }
-    public void Deserialize(NetDataReader reader)
-    {
-        Protocol = reader.GetInt();
-        if (Protocol != FikaImpactNetwork.Protocol) throw new FormatException("Unsupported Rupture configuration protocol.");
-        Version = reader.GetString(32); Session = reader.GetString(32); IsHeadlessRequester = reader.GetBool();
-        ConfigurationRevision = reader.GetUInt();
-        int count = reader.GetByte();
-        if (count != 0 && count != RuptureConfiguration.SynchronizedCount) throw new FormatException("Invalid visual configuration count.");
-        VisualConfiguration = count == 0 ? null : new string[count];
-        for (int i = 0; i < count; i++) VisualConfiguration[i] = reader.GetString(64);
-    }
+    public void Serialize(NetDataWriter writer) { }
+    public void Deserialize(NetDataReader reader) => reader.SkipBytes(reader.AvailableBytes);
 }
 
 // The victim network ID, unmodified stock DamagePacket bytes and momentum travel as one message.

@@ -28,7 +28,7 @@ using MainThreadStage = Rupture.Ragdolls.Classes.ShadowRagdollWorld.MainThreadSt
 
 namespace Rupture;
 
-[BepInPlugin("com.rootdarkarchon.rupture", "Rupture", "1.5.3")]
+[BepInPlugin("com.rootdarkarchon.rupture", "Rupture", "1.5.4")]
 [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("com.janky.hollywoodfx", BepInDependency.DependencyFlags.SoftDependency)]
 [DefaultExecutionOrder(32000)]
@@ -93,7 +93,7 @@ public class RupturePlugin : BaseUnityPlugin
 		ConsoleScreen.Processor.RegisterCommand("RPTAngularDump", AngularDriveExperiment.Dump);
 		ConsoleScreen.Processor.RegisterCommand("RPTShadowStatus", ShadowRagdollWorld.LogStatus);
 		ConsoleScreen.Processor.RegisterCommand("RPTHeadWoundStatus", HeadWoundSystem.LogStatus);
-		Log.Initialization("Rupture 1.5.3 initialized. Performance trace schema=13 (kill-window trace, frame work budget). Runtime diagnostics require Enable Debug Logging.");
+		Log.Initialization("Rupture 1.5.4 initialized. Performance trace schema=13 (kill-window trace, frame work budget). Runtime diagnostics require Enable Debug Logging.");
 	}
 
 	private static void EnableNativeRagdollIntegration()

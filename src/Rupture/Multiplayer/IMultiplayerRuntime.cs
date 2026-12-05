@@ -13,6 +13,12 @@ internal interface IMultiplayerRuntime : IDisposable
     bool IsHeadless { get; }
     bool IsRemoteClient { get; }
     bool IsNetworkAuthority { get; }
+    /// <summary>
+    /// This process is a client whose authority (host or headless) runs no compatible Rupture. No Rupture traffic flows in either direction,
+    /// so Rupture presents and simulates locally like solo for cosmetic work, but never owns shared state of players this process does not own.
+    /// Resolved at most once per network session and read live: never cache it across a raid.
+    /// </summary>
+    bool IsLocalOnlyClient { get; }
     bool HasServer { get; }
     bool HasClient { get; }
     bool HasRemotePeers { get; }

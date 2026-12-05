@@ -1,5 +1,6 @@
 using UnityEngine;
 using System.Collections;
+using UnityEngine.Rendering;
 using System.Collections.Generic;
 using Comfort.Common;
 using Systems.Effects;
@@ -87,11 +88,14 @@ internal sealed class HeadWoundLifetime : MonoBehaviour
 		// EFT's skin/LOD lifecycle may re-enable native head renderers after the
 		// one-time swap. Keep the validated static replacement authoritative for
 		// the lifetime of this corpse, without changing EFT-owned colliders.
+		ShadowCastingMode? nativeShadows = null;
 		if (_disabledRenderers != null)
 		{
 			foreach (Renderer renderer in _disabledRenderers)
 			{
-				if (renderer != null && renderer.enabled)
+				if (renderer == null) continue;
+				nativeShadows ??= renderer.shadowCastingMode;
+				if (renderer.enabled)
 				{
 					renderer.enabled = false;
 				}
@@ -105,6 +109,12 @@ internal sealed class HeadWoundLifetime : MonoBehaviour
 				{
 					renderer.forceRenderingOff = false;
 					renderer.enabled = true;
+					// PlayerBody.UpdatePlayerRenders still writes ShadowsOnly/On to the disabled native head on
+					// first/third-person switches (local player death, freecam); the replacement must follow it.
+					if (nativeShadows is ShadowCastingMode shadows && renderer.shadowCastingMode != shadows)
+					{
+						renderer.shadowCastingMode = shadows;
+					}
 				}
 			}
 		}

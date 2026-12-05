@@ -153,21 +153,21 @@ internal static class ConfigurationTests
             Check(Capture().SequenceEqual(original) && (bool)Entry("EnableDebugLogging").BoxedValue,
                 "disconnect restores original visual preferences and retains local debug choices");
 
-            Type helloType = Program.Bridge.GetType("Rupture.Impacts.RuptureHelloPacket", true);
+            Type helloType = Program.Bridge.GetType("Rupture.Impacts.RuptureHandshake", true);
             object hello = Activator.CreateInstance(helloType);
             void Field(string name, object value) => helloType.GetField(name).SetValue(hello, value);
-            Field("Protocol", 16); Field("Version", assembly.GetName().Version.ToString(3)); Field("Session", new string('a', 32));
+            Field("Protocol", 17); Field("Version", assembly.GetName().Version.ToString(3)); Field("Session", new string('a', 32));
             Field("ConfigurationRevision", 2u); Field("VisualConfiguration", host);
-            var writer = new NetDataWriter(); ((INetSerializable)hello).Serialize(writer);
-            object received = Activator.CreateInstance(helloType);
-            var reader = new NetDataReader(writer.CopyData()); ((INetSerializable)received).Deserialize(reader);
+            var writer = new NetDataWriter(); helloType.GetMethod("Write").Invoke(hello, new object[] { writer });
+            var reader = new NetDataReader(writer.CopyData());
+            object received = helloType.GetMethod("Read").Invoke(null, new object[] { reader });
             Check(reader.AvailableBytes == 0 && ((string[])helloType.GetField("VisualConfiguration").GetValue(received)).SequenceEqual(host) &&
                 (uint)helloType.GetField("ConfigurationRevision").GetValue(received) == 2u,
                 "versioned authority hello roundtrips its bounded visual snapshot");
-            writer.Reset(); writer.Put(7); writer.Put("1.1.6"); writer.Put(new string('a', 32)); writer.Put(1u); writer.Put((byte)255);
+            writer.Reset(); writer.Put(17); writer.Put(assembly.GetName().Version.ToString(3)); writer.Put(new string('a', 32)); writer.Put(false); writer.Put(1u); writer.Put((byte)255);
             bool rejected = false;
-            try { ((INetSerializable)received).Deserialize(new NetDataReader(writer.CopyData())); }
-            catch (FormatException) { rejected = true; }
+            try { helloType.GetMethod("Read").Invoke(null, new object[] { new NetDataReader(writer.CopyData()) }); }
+            catch (TargetInvocationException exception) when (exception.InnerException is FormatException) { rejected = true; }
             Check(rejected, "oversized configuration counts are rejected before array allocation");
 
             using var module = AssemblyDefinition.ReadAssembly(assembly.Location);
@@ -175,8 +175,8 @@ internal static class ConfigurationTests
             var network = bridge.MainModule.GetType("Rupture.Impacts.FikaImpactNetwork");
             string[] Calls(string method) => network.Methods.Single(m => m.Name == method).Body.Instructions
                 .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToArray();
-            Check(Calls("Hello").Contains("ApplyHostVisuals") && Calls("Hello").Contains("get_IsNetworkAuthority") &&
-                Calls("Update").Contains("BroadcastConfiguration") && Calls("BroadcastConfiguration").Contains("SendDataToPeer") && Calls("Reset").Contains("RestoreLocal"),
+            Check(Calls("ValidateHandshake").Contains("ApplyHostVisuals") && Calls("ReceiveHandshake").Contains("get_IsNetworkAuthority") &&
+                Calls("Update").Contains("BroadcastConfiguration") && Calls("BroadcastConfiguration").Contains("Invoke") && Calls("Reset").Contains("RestoreLocal"),
                 "compiled handshake, host broadcasts and disconnect reset use the visual configuration path");
             var savePatch = module.MainModule.GetType("Rupture.ConfigurationSavePatch");
             Check(savePatch.Methods.Single(m => m.Name == "Finalizer").CustomAttributes.Any(a => a.AttributeType.Name == "PatchFinalizerAttribute"),

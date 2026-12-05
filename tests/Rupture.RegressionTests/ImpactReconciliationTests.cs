@@ -37,7 +37,7 @@ internal static class ImpactReconciliationTests
             throw new Exception("Provisional hits must not consume wire sequence numbers.");
         var send = type.Methods.Single(m => m.Name == "SendCorpsePacket").Body.Instructions;
         int stamp = send.ToList().FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is FieldReference f && f.Name == "Sequence");
-        int transmit = send.ToList().FindIndex(i => i.Operand is MethodReference m && m.Name == "SendData");
+        int transmit = send.ToList().FindIndex(i => i.Operand is MethodReference m && m.Name == "SendToServer");
         if (stamp < 0 || transmit <= stamp) throw new Exception("Wire sequence must be assigned immediately before sending.");
         // Packet shape and the shared replay gate remain unchanged when death
         // traffic overtakes a provisional hit.

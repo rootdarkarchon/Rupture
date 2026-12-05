@@ -20,7 +20,9 @@ namespace Rupture.Fika;
 internal sealed class FikaRuntime : IMultiplayerRuntime
 {
     public bool IsHeadless => FikaBackendUtils.IsHeadless;
-    public bool IsRemoteClient => FikaBackendUtils.IsClient && !FikaBackendUtils.IsServer;
+    // Pending and compatible handshakes keep remote-client semantics; only a host without a compatible Rupture switches a client to solo-like local play.
+    public bool IsRemoteClient => FikaBackendUtils.IsClient && !FikaBackendUtils.IsServer && !IsLocalOnlyClient;
+    public bool IsLocalOnlyClient => FikaImpactNetwork.IsLocalOnlyClient;
     public bool IsNetworkAuthority => FikaBackendUtils.IsServer || FikaBackendUtils.IsHeadless;
     public bool HasServer => Singleton<FikaServer>.Instantiated;
     public bool HasClient => Singleton<FikaClient>.Instantiated;
@@ -75,87 +77,100 @@ internal sealed class FikaRuntime : IMultiplayerRuntime
         FikaImpactNetwork.DeferCorpse(target, part, sample, point, direction, penetration);
     public void RequestBloodStream(BloodStreamRequestData request)
     {
-        if (!HasClient) return;
+        if (!HasClient || !FikaImpactNetwork.ServerCompatible) return;
         BloodStreamRequestPacket packet = request;
         Singleton<FikaClient>.Instance.SendData(ref packet, DeliveryMethod.ReliableOrdered);
     }
     private void Created(FikaNetworkManagerCreatedEvent evt)
     {
         FikaImpactNetwork.Register(evt.Manager);
+        // Only a peer that completed the Rupture handshake may drive Rupture state; the rest is dropped, including an
+        // older Rupture's packets that would still deserialize.
         if (IsNetworkAuthority)
-            evt.Manager.RegisterPacket<BloodStreamRequestPacket, NetPeer>((packet, peer) => PulsatingBloodStreamSystem.ReceiveRequest(packet, peer?.Player));
+            evt.Manager.RegisterPacket<BloodStreamRequestPacket, NetPeer>((packet, peer) =>
+            { if (FikaImpactNetwork.IsCompatible(peer)) PulsatingBloodStreamSystem.ReceiveRequest(packet, peer?.Player); });
         if (!FikaBackendUtils.IsClient) return;
-        evt.Manager.RegisterPacket<BloodStreamPacket>(packet => PulsatingBloodStreamSystem.Receive((BloodStreamData)packet));
-        evt.Manager.RegisterPacket<DismembermentPacket>(packet => RagdollCoordinator.Receive((DismembermentData)packet));
-        evt.Manager.RegisterPacket<HeadWoundPacket>(packet => RagdollCoordinator.Receive((HeadWoundData)packet));
-        evt.Manager.RegisterPacket<RagdollStartPacket>(packet => RagdollCoordinator.Receive((RagdollStartData)packet));
-        evt.Manager.RegisterPacket<RagdollPointImpulsePacket>(packet => RagdollCoordinator.Receive((RagdollPointImpulseData)packet));
-        evt.Manager.RegisterPacket<RagdollRadialImpulsePacket>(packet => RagdollCoordinator.Receive((RagdollRadialImpulseData)packet));
-        evt.Manager.RegisterPacket<RagdollForcePacket>(packet => RagdollCoordinator.Receive((RagdollForceData)packet));
-        evt.Manager.RegisterPacket<RagdollWakePacket>(packet => RagdollCoordinator.Receive((RagdollWakeData)packet));
-        evt.Manager.RegisterPacket<RagdollPoseSnapshotPacket>(packet => RagdollCoordinator.Receive((RagdollPoseSnapshotData)packet));
-        evt.Manager.RegisterPacket<RagdollSettlePacket>(packet => RagdollCoordinator.Receive((RagdollSettleData)packet));
+        evt.Manager.RegisterPacket<BloodStreamPacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) PulsatingBloodStreamSystem.Receive((BloodStreamData)packet); });
+        evt.Manager.RegisterPacket<DismembermentPacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((DismembermentData)packet); });
+        evt.Manager.RegisterPacket<HeadWoundPacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((HeadWoundData)packet); });
+        evt.Manager.RegisterPacket<RagdollStartPacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollStartData)packet); });
+        evt.Manager.RegisterPacket<RagdollPointImpulsePacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollPointImpulseData)packet); });
+        evt.Manager.RegisterPacket<RagdollRadialImpulsePacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollRadialImpulseData)packet); });
+        evt.Manager.RegisterPacket<RagdollForcePacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollForceData)packet); });
+        evt.Manager.RegisterPacket<RagdollWakePacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollWakeData)packet); });
+        evt.Manager.RegisterPacket<RagdollPoseSnapshotPacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollPoseSnapshotData)packet); });
+        evt.Manager.RegisterPacket<RagdollSettlePacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollSettleData)packet); });
         ShadowVisiblePosePlayerLoop.EnsureInstalled();
     }
     public void Send(ref RagdollForceData data, bool unreliable = false)
     {
         if (!HasServer) return;
         RagdollForcePacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref RagdollPointImpulseData data, bool unreliable = false)
     {
         if (!HasServer) return;
         RagdollPointImpulsePacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref RagdollPoseSnapshotData data, bool unreliable = false)
     {
         if (!HasServer) return;
         RagdollPoseSnapshotPacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref RagdollRadialImpulseData data, bool unreliable = false)
     {
         if (!HasServer) return;
         RagdollRadialImpulsePacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref RagdollSettleData data, bool unreliable = false)
     {
         if (!HasServer) return;
         RagdollSettlePacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref RagdollStartData data, bool unreliable = false)
     {
         if (!HasServer) return;
         RagdollStartPacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref RagdollWakeData data, bool unreliable = false)
     {
         if (!HasServer) return;
         RagdollWakePacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref BloodStreamData data, bool unreliable = false)
     {
         if (!HasServer) return;
         BloodStreamPacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref DismembermentData data, bool unreliable = false)
     {
         if (!HasServer) return;
         DismembermentPacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref HeadWoundData data, bool unreliable = false)
     {
         if (!HasServer) return;
         HeadWoundPacket packet = data;
-        Singleton<FikaServer>.Instance.SendData(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref Rupture.Health.BotSeverData data, bool unreliable = false) => FikaImpactNetwork.SendBotSever(data, unreliable);
 }

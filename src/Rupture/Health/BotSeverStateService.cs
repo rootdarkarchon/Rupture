@@ -34,7 +34,8 @@ internal static class BotSeverStateService
     private static readonly List<Player> Removed = new List<Player>();
     private static readonly Dictionary<string, (BotSeverData Data, float Deadline)> Incoming = new Dictionary<string, (BotSeverData, float)>();
     private static readonly List<string> Expired = new List<string>();
-    internal static bool Owns => !MultiplayerRuntime.Current.IsRemoteClient;
+    /// <summary>Living-leg severing writes bot health/effects and ownership; a local-only client does not own the bot, so it never runs it.</summary>
+    internal static bool Owns => !MultiplayerRuntime.Current.IsRemoteClient && !MultiplayerRuntime.Current.IsLocalOnlyClient;
     internal static int Leg(EBodyPart part) => part == EBodyPart.LeftLeg ? 0 : part == EBodyPart.RightLeg ? 1 : -1;
     internal static EBodyPart Part(int leg) => leg == 0 ? EBodyPart.LeftLeg : EBodyPart.RightLeg;
     internal static bool Eligible(Player player) => Owns && player != null && player.IsAI && !player.IsYourPlayer &&

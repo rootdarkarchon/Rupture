@@ -1,6 +1,7 @@
 using System;
 using Rupture.Dismemberment.Classes.HeadWounds;
 using System.Collections.Generic;
+using Comfort.Common;
 using EFT;
 using EFT.HealthSystem;
 using EFT.Interactive;
@@ -28,6 +29,19 @@ internal static class ImpactStateService
     private static readonly Dictionary<string, VictimState> States = new Dictionary<string, VictimState>();
     private static readonly List<string> Removed = new List<string>();
     private static readonly List<VictimState> PendingDeaths = new List<VictimState>();
+    /// <summary>
+    /// The last shot this local-only client saw land on a player it does not own. The authority runs no Rupture there, so no lethal
+    /// damage ever arrives for such a victim; this stands in for it when the death notification does (see <see cref="ObservedDeathPolicy"/>).
+    /// </summary>
+    private struct ObservedHit
+    {
+        internal EFT.Ballistics.DamageInfo Damage;
+        internal ImpactData Sample;
+        internal EBodyPart Part;
+        internal float At;
+    }
+    private static readonly Dictionary<string, ObservedHit> ObservedHits = new Dictionary<string, ObservedHit>();
+    private static readonly List<string> ObservedStale = new List<string>();
     private static float _nextPrune;
     private static int _missingSamples;
     [ThreadStatic] internal static ImpactData Current;
@@ -169,8 +183,14 @@ internal static class ImpactStateService
             Current = default;
             try
             {
-                Death(player, damage, EBodyPart.Common);
-                RupturePlugin.Log.LogDebug($"RPT lifecycle-only death: profile={player.ProfileId}, cause={damage.DamageType}.");
+                EBodyPart part = EBodyPart.Common;
+                ObservedDeathPolicy.Kind observed = ObservedDeathPolicy.Kind.LifecycleOnly;
+                if (RagdollCoordinator.IsLocalOnlyClient && !player.IsYourPlayer)
+                    observed = ObserveDeath(player, ref damage, ref part, out Current);
+                Death(player, damage, part);
+                // The lethal shot hit the living victim, so no corpse impact of it is still to come: the next one is post-mortem.
+                if (observed == ObservedDeathPolicy.Kind.Projectile) RagdollCoordinator.ClearInitialProjectileImpact(player);
+                RupturePlugin.Log.LogDebug($"RPT queued death: profile={player.ProfileId}, cause={damage.DamageType}, observed={observed}.");
             }
             finally { Current = previous; }
         }
@@ -247,6 +267,65 @@ internal static class ImpactStateService
         return true;
     }
 
+    /// <summary>
+    /// Records the shot that just landed on a living player this local-only client does not own: its limb buildup (the same accumulation
+    /// the solo damage path performs), the bot environment prefetch, and the hit itself for <see cref="ObserveDeath"/>. Runs in the
+    /// shot prefix on every hit, so it takes no allocation and returns early for everything but such a victim.
+    /// </summary>
+    internal static void RecordObservedHit(EFT.Ballistics.Shot shot, ImpactData sample)
+    {
+        if (!RagdollCoordinator.IsLocalOnlyClient || !sample.Valid || !Singleton<GameWorld>.Instantiated) return;
+        BodyPartCollider collider = shot.HittedBallisticCollider as BodyPartCollider;
+        // Armor plates carry a deviation child shot that reaches the body part itself; a blocked or deflected shot does no damage.
+        if (collider == null || collider is ArmorPlateCollider || string.IsNullOrEmpty(collider.PlayerProfileID) ||
+            shot.Damage <= 0f || shot.BlockedBy != null || shot.DeflectedBy != null) return;
+        Player victim = Singleton<GameWorld>.Instance.GetAlivePlayerByProfileID(collider.PlayerProfileID);
+        if (victim == null || victim.IsYourPlayer || victim.HealthController == null || !victim.HealthController.IsAlive) return;
+        VictimState state = Get(victim);
+        if (state == null) return;
+        ShadowRagdollWorld.PrefetchForDamagedBot(victim);
+        int index = Index(collider.BodyPartType);
+        if (index >= 0) state.Limbs[index].Add(sample.Projectile, sample.Momentum, RuptureConfiguration.DismembermentMomentumThreshold.Value);
+        EFT.Ballistics.DamageInfo damage = new EFT.Ballistics.DamageInfo(EDamageType.Bullet, shot);
+        damage.BodyPartColliderType = collider.BodyPartColliderType;
+        ObservedHits[victim.ProfileId] = new ObservedHit { Damage = damage, Sample = sample, Part = collider.BodyPartType, At = Time.realtimeSinceStartup };
+    }
+
+    /// <summary>
+    /// Consumes the recorded hit of a local-only client's observed victim and, when <see cref="ObservedDeathPolicy.Classify"/> accepts
+    /// the evidence, replaces the lifecycle-only <paramref name="damage"/> with what the authority path would have delivered, so
+    /// the ordinary solo death policy runs. Returns the ballistic sample that must scope that death.
+    /// </summary>
+    private static ObservedDeathPolicy.Kind ObserveDeath(Player player, ref EFT.Ballistics.DamageInfo damage, ref EBodyPart part, out ImpactData sample)
+    {
+        sample = default;
+        float now = Time.realtimeSinceStartup;
+        bool hasHit = ObservedHits.TryGetValue(player.ProfileId, out ObservedHit hit);
+        if (hasHit) ObservedHits.Remove(player.ProfileId);
+        bool hasBlast = false;
+        Vector3 center = default;
+        if (DeathImpactPolicy.IsExplosion(damage.DamageType))
+        {
+            Transform body = player.PlayerBones?.Pelvis?.Original ?? player.Transform?.Original;
+            hasBlast = body != null && LivingExplosionEvents.TryFindNearest(body.position, now, out center);
+        }
+        bool usable = hasHit && ObservedDeathPolicy.IsUsableHit(hit.Sample.Valid, hit.Damage.Damage, hit.Damage.HitPoint, hit.Damage.Direction);
+        ObservedDeathPolicy.Kind kind = ObservedDeathPolicy.Classify(damage.DamageType, hasHit, now - hit.At, usable, hasBlast);
+        if (kind == ObservedDeathPolicy.Kind.Projectile)
+        {
+            damage = hit.Damage;
+            part = hit.Part;
+            sample = hit.Sample;
+        }
+        else if (kind == ObservedDeathPolicy.Kind.Explosion)
+        {
+            // The radial damage amount is unknown; the policies only read its sign, so any positive value marks the death as spatial.
+            damage.Damage = 1f;
+            damage.MasterOrigin = center;
+        }
+        return kind;
+    }
+
     internal static void Update()
     {
         ProcessPendingDeaths();
@@ -255,11 +334,19 @@ internal static class ImpactStateService
         Removed.Clear();
         foreach (var pair in States) if (pair.Value.Player == null && !pair.Value.RetainedCorpse && !pair.Value.DeathSent && !pair.Value.DeathApplied && !pair.Value.AwaitingDeathSnapshot) Removed.Add(pair.Key);
         foreach (string profile in Removed) States.Remove(profile);
+        if (ObservedHits.Count != 0) PruneObservedHits();
+    }
+    private static void PruneObservedHits()
+    {
+        float now = Time.realtimeSinceStartup;
+        ObservedStale.Clear();
+        foreach (var pair in ObservedHits) if (!ObservedDeathPolicy.IsFresh(now - pair.Value.At)) ObservedStale.Add(pair.Key);
+        foreach (string profile in ObservedStale) ObservedHits.Remove(profile);
     }
     private static void MissingSample(string context)
     {
         if (_missingSamples++ < 5) RupturePlugin.Log.LogWarning("RPT " + context + " has no valid impact sample; no momentum was invented.");
     }
-    internal static void Remove(string profile) { if (profile != null) States.Remove(profile); }
-    internal static void Reset() { States.Clear(); Removed.Clear(); PendingDeaths.Clear(); Current = default; _missingSamples = 0; _nextPrune = 0; }
+    internal static void Remove(string profile) { if (profile != null) { States.Remove(profile); ObservedHits.Remove(profile); } }
+    internal static void Reset() { States.Clear(); Removed.Clear(); PendingDeaths.Clear(); ObservedHits.Clear(); ObservedStale.Clear(); Current = default; _missingSamples = 0; _nextPrune = 0; }
 }

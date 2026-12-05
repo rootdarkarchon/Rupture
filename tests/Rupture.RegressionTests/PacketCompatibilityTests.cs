@@ -128,21 +128,26 @@ internal static class PacketCompatibilityTests
             if (type.Name == "RuptureHelloPacket")
             {
                 if (Id(type) != expected.Id) throw new Exception("Hello packet identifier changed");
-                type.GetField("Protocol").SetValue(wire, 16);
-                object current = Activator.CreateInstance(type);
-                var currentReader = new NetDataReader(Serialize(wire));
-                ((INetSerializable)current).Deserialize(currentReader);
-                if (currentReader.AvailableBytes != 0 || !Serialize(wire).SequenceEqual(Serialize(current)))
-                    throw new Exception("Protocol-16 configuration hello did not roundtrip");
-                // Historical configuration has a different schema and must be rejected.
-                bool rejected = false;
-                try { ((INetSerializable)current).Deserialize(new NetDataReader(Convert.FromBase64String(expected.Bytes))); }
-                catch (FormatException) { rejected = true; }
+                // Protocol 17 carries the hello as a raw handshake. This packet stays registered, under its identity, only so an
+                // older Rupture's hello is consumed whole instead of failing Fika's packet parse and dropping its event chain.
+                Type handshake = bridge.GetType("Rupture.Impacts.RuptureHandshake", true);
+                if (typeof(INetSerializable).IsAssignableFrom(handshake))
+                    throw new Exception("The raw handshake must not be a registerable Fika packet.");
+                byte[] historical = Convert.FromBase64String(expected.Bytes);
+                foreach (byte[] payload in new[] { historical, new byte[] { 16, 0, 0, 0, 5, 49, 46, 53, 46, 51, 255, 255 }, new byte[0] })
+                {
+                    var current = (INetSerializable)Activator.CreateInstance(type);
+                    var currentReader = new NetDataReader(payload);
+                    current.Deserialize(currentReader);
+                    if (currentReader.AvailableBytes != 0) throw new Exception("A pre-1.5.4 hello was not consumed whole.");
+                }
+                // The historical schema is never mistaken for a compatible peer.
+                object old = handshake.GetMethod("Read").Invoke(null, new object[] { new NetDataReader(historical) });
                 var compatible = bridge.GetType("Rupture.Impacts.FikaImpactNetwork", true)
                     .GetMethod("Compatible", BindingFlags.Static | BindingFlags.NonPublic);
-                if (!rejected && (bool)compatible.Invoke(null, new[] { type.GetField("Protocol").GetValue(current), type.GetField("Version").GetValue(current) }))
+                if ((bool)compatible.Invoke(null, new[] { handshake.GetField("Protocol").GetValue(old), handshake.GetField("Version").GetValue(old) }))
                     throw new Exception("Historical protocol-4 configuration was accepted by the handshake");
-                Console.WriteLine("PASS: unchanged hello identity, protocol-16 configuration and historical protocol rejection");
+                Console.WriteLine("PASS: unchanged hello identity, raw protocol-17 handshake and historical protocol rejection");
                 continue;
             }
             if (IsCurrentRagdollLayout(type))

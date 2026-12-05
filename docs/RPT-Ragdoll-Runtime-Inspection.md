@@ -4,7 +4,7 @@ Use this checklist with a known build and matched EFT/SPT/Fika installation. It 
 
 ## Establish the run
 
-Record package identity, game/Fika versions, peer roles, enabled mods, configuration and map. Current source is Rupture 1.5.3, impact protocol 16, native physics ABI 10 and nineteen synchronized settings. The canonical package has nine runtime/license files; the bundle has four shaders and one compute shader. Verify identical Rupture builds on host/headless and all clients. See [development setup](DEVELOPMENT.md) for build inputs.
+Record package identity, game/Fika versions, peer roles, enabled mods, configuration and map. Current source is Rupture 1.5.4, impact protocol 17, native physics ABI 10 and nineteen synchronized settings. The canonical package has nine runtime/license files; the bundle has four shaders and one compute shader. Verify identical Rupture builds on host/headless and all clients. See [development setup](DEVELOPMENT.md) for build inputs.
 
 Enable relevant local diagnostics in `RuptureConfiguration`. Correlate `RPTPhysicsStatus`, `RPTPhysicsBodies`, `RPTPhysicsScene`, `RPTPhysicsSample`, `RPTShadowStatus` and `RPTHeadWoundStatus` with logs and the profiler. Keep overlays, captures and performance logging explicit in measurements; a visible corpse alone does not prove which solver owns it.
 
@@ -14,7 +14,7 @@ Enable relevant local diagnostics in `RuptureConfiguration`. Correlate `RPTPhysi
 - On headless with **Force Headless Configuration** disabled, start from differing requester/headless settings. Verify adoption of the first valid requester snapshot, broadcast before raid start, and consistent settings on other clients and later joiners.
 - Verify later declarations/reconnects cannot replace the adopted requester settings, and temporary overrides do not enter the headless configuration file.
 - Repeat with **Force Headless Configuration** enabled: headless-local settings must win and raid start must wait for broadcast. Toggle changes take effect next raid.
-- Verify casing, diagnostic and machine-specific settings remain local in both modes. Mixed Rupture releases/protocols must be rejected.
+- Verify casing, diagnostic and machine-specific settings remain local in both modes. Mixed Rupture releases must not disconnect peers: a mismatched peer should show as Incompatible, receive no Rupture packets, and keep playing.
 
 ## Corpse simulation and environment
 
@@ -28,7 +28,7 @@ Enable relevant local diagnostics in `RuptureConfiguration`. Correlate `RPTPhysi
 
 ## Production death reactions
 
-All three settings in **Ragdolls | Death Reactions** default on: corrected lethal impulse (Rupture-only at 1x presentation gain), movement inheritance, and brief angular resistance. The visible **Old behavior** / **New behavior** buttons both enable movement inheritance. Old behavior uses the original amplified lethal impulse and passive joints; new behavior uses the reduced single-source lethal impulse and brief angular resistance. The buttons change only these three settings and save once. They affect new deaths; captured transactions and active resistance finish using their own snapshot. Host-controlled clients cannot override the preset. Impact protocol 16 synchronizes the three booleans and rejects protocol 14 and 15 peers.
+All three settings in **Ragdolls | Death Reactions** default on: corrected lethal impulse (Rupture-only at 1x presentation gain), movement inheritance, and brief angular resistance. The visible **Old behavior** / **New behavior** buttons both enable movement inheritance. Old behavior uses the original amplified lethal impulse and passive joints; new behavior uses the reduced single-source lethal impulse and brief angular resistance. The buttons change only these three settings and save once. They affect new deaths; captured transactions and active resistance finish using their own snapshot. Host-controlled clients cannot override the preset. Impact protocol 17 synchronizes the three booleans; peers on other protocols, including 14, 15 and 16, are Incompatible rather than disconnected.
 
 The lethal path still requires a reliable terminal hit, compatible stock descriptor evidence, exact retained dynamic target and successful external admission. Ambiguity, failed admission or a missing callback replays the original route rather than discarding its force. A 250 ms timeout requires a full callback-frame opportunity; cold same/next-frame stalls cannot by themselves expire it. A complete transaction resolves at admission before its age is considered. Production selection uses the existing authority impulse transport; remote clients retain existing prediction/reconciliation. Standalone, graphical host and headless authority paths are eligible; incomplete role states fail open.
 

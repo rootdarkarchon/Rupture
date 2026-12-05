@@ -40,6 +40,7 @@ internal static class Program
         ImpactPolicyTests.Run(assembly);
         ConfigurationTests.Run(assembly);
         HeadlessConfigurationTests.Run(assembly, Bridge);
+        MixedSessionTests.Run(assembly, Bridge);
             PerformanceTimingTests.Run(assembly);
             HotPathAbiTests.Run();
         CasingAbiTests.Run(assembly);
@@ -47,6 +48,7 @@ internal static class Program
         LethalImpulseTests.Run(assembly);
         AngularDriveTests.Run(assembly);
         NaturalDeathTests.Run(assembly);
+        ObservedDeathPolicyTests.Run(assembly);
         DownedDeathTests.Run(assembly, Bridge);
         ImpactReconciliationTests.Run(assembly, Bridge);
         HeadWoundPolicyTests.Run(assembly);

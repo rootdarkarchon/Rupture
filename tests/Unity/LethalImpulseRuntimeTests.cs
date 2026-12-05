@@ -841,7 +841,7 @@ namespace Rupture
 {
     internal class FixtureRuntime
     {
-        internal bool IsHeadless, IsRemoteClient, IsNetworkAuthority, HasServer, HasClient, HasRemotePeers;
+        internal bool IsHeadless, IsRemoteClient, IsLocalOnlyClient, IsNetworkAuthority, HasServer, HasClient, HasRemotePeers;
     }
     internal sealed class StandaloneRuntime : FixtureRuntime { }
     internal static class MultiplayerRuntime { internal static FixtureRuntime Current = new StandaloneRuntime(); }

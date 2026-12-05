@@ -47,6 +47,7 @@ internal static class ImpactHooks
         ImpactStateService.Current = ImpactData.Capture(shotResult);
         __state.Lethal = Rupture.Ragdolls.Classes.LethalImpulseExperiment.EnterShot(shotResult, ImpactStateService.Current);
         ImpactStateService.CorpseImpact(shotResult, ImpactStateService.Current);
+        ImpactStateService.RecordObservedHit(shotResult, ImpactStateService.Current);
         Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.EmitExitSpatter(shotResult);
     }
     /// <summary>

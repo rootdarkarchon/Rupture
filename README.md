@@ -2,7 +2,7 @@
 
 Rupture adds procedural gore, injury effects and reactive corpse physics to **SPT 4.1**, with optional **Fika** support.
 
-Current version: **1.5.3**.
+Current version: **1.5.4**.
 
 > [!NOTE]
 > Rupture was written with OpenAI Codex under human direction, review and testing. Live-game validation remains necessary; automated checks do not establish compatibility with every setup.
@@ -23,9 +23,9 @@ Current version: **1.5.3**.
 3. Check that `Rupture.dll` and its accompanying files are directly inside `BepInEx/plugins/rupture/`.
 4. Launch the game.
 
-For **Fika**, install the **same Rupture release on every client and the host or headless instance**. Integration activates automatically. The included `Rupture.Fika.dll` can remain installed when playing solo; Fika is optional.
+For **Fika**, install the **same Rupture release on every client and the host or headless instance** for synchronized visuals. Mixed installs still work: a client without Rupture, or with another release, joins and plays normally but does not see Rupture's synchronized effects. A Rupture client whose host or headless instance lacks a compatible Rupture runs Rupture locally, with its own corpses, wounds and blood and nothing synchronized: no living bot leg severing, headgear throws or other shared changes. Integration activates automatically. The included `Rupture.Fika.dll` can remain installed when playing solo; Fika is optional.
 
-The current build baseline is **SPT 4.1.6 / EFT 0.16.9.40743** on Windows x64, with **Fika Core 2.4.4**, server **2.4.2** and headless **1.5.3**. SPT 4.0 is no longer supported. Newer SPT/Fika versions are allowed to load, but changed APIs may require an updated Rupture release. Fika Core 2.4.3 and older require an older compatible Rupture build. Automated baseline checks have passed; live raid acceptance remains pending.
+The current build baseline is **SPT 4.1.6 / EFT 0.16.9.40743** on Windows x64, with **Fika Core 2.4.6**. SPT 4.0 is no longer supported. Newer SPT/Fika versions are allowed to load, but changed APIs may require an updated Rupture release. Live raid acceptance, including mixed Fika installs, remains pending.
 
 ## Settings
 
@@ -50,7 +50,7 @@ In Fika, a graphical host controls shared settings. A headless host normally ado
 - Fika synchronizes injury decisions and corpse/weapon motion; wound geometry, blood, stains and detached limb motion are generated locally. Appearance can differ between clients, and initial corpse synchronization can take a few frames. Other historical injuries are not generally replayed for late joins; living severed-bot state is refreshed periodically.
 - Other gore, corpse or physics mods may conflict. Rupture requests HollywoodFX's existing exclusions for overlapping effects, but compatibility with every version or mod combination is unverified.
 - BodyDragging requires a compatible consumer adapter to use Rupture's corpse control; installing Rupture alone does not integrate it.
-- Mixed Rupture releases are rejected. If Fika is present and Rupture's adapter cannot initialize, Rupture stops initialization and logs the failure.
+- Mixed Rupture releases do not disconnect Fika players. A peer without a compatible release is treated as having no Rupture for synchronized features, as described under Fika above. If Fika is present and Rupture's adapter cannot initialize, Rupture stops initialization and logs the failure.
 
 For headgear or pickup failures, keep complete BepInEx logs from the host/headless and affected clients, including the victim, approximate kill time and whether pickup was from the corpse or floor. `Headgear audit` warnings are available with debug logging off. Enable **Enable Debug Logging** when collecting additional diagnostics. See the [runtime checklist](docs/RPT-Ragdoll-Runtime-Inspection.md) for reproduction scenarios and unresolved live checks.
 

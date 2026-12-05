@@ -131,7 +131,8 @@ internal static class LethalHeadgearDetach
 
 	internal static void Queue(CorpseHeadContext head, float projectileMomentum, Vector3 direction, uint seed)
 	{
-		if (RagdollCoordinator.IsRemoteClient || RuptureConfiguration.AutomaticHeadgearDetachment?.Value == false ||
+		// The throw moves an inventory item of a player this process does not own.
+		if (RagdollCoordinator.IsRemoteClient || RagdollCoordinator.IsLocalOnlyClient || RuptureConfiguration.AutomaticHeadgearDetachment?.Value == false ||
 			head?.Equipped == null || head.Throw == null ||
 			!IsFinitePositive(projectileMomentum))
 		{

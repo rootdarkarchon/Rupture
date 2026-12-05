@@ -240,8 +240,12 @@ internal static partial class RagdollCoordinator
 	private static int _authorityPlaybackBacklogFramesDiscarded;
 	private static int _authorityPlaybackTimelineFastForwards;
 	private static int _poseAssemblyUpdateCycle;
+	/// <summary>The remote-client role as of the previous <see cref="Update"/>; its true-to-false edge (the session resolved to local-only) promotes states still waiting for authority data.</summary>
+	private static bool _wasRemoteClient;
 
 	internal static bool IsRemoteClient => MultiplayerRuntime.Current.IsRemoteClient;
+	/// <summary>Live role flag: this client's authority runs no compatible Rupture, so only local presentation is allowed (see <see cref="IMultiplayerRuntime.IsLocalOnlyClient"/>).</summary>
+	internal static bool IsLocalOnlyClient => MultiplayerRuntime.Current.IsLocalOnlyClient;
 
 	internal static bool IsNetworkAuthority => MultiplayerRuntime.Current.IsNetworkAuthority;
 	internal static bool HasAuthorityPlayback => IsRemoteClient && PendingPoseSnapshotStates.Count != 0;
@@ -1914,10 +1918,14 @@ internal static partial class RagdollCoordinator
 		_poseAssemblyUpdateCycle++;
 		if (_poseAssemblyUpdateCycle <= 0) _poseAssemblyUpdateCycle = 1;
 		float now = Time.realtimeSinceStartup;
+		bool remote = IsRemoteClient;
+		bool roleLeftRemote = _wasRemoteClient && !remote;
+		_wasRemoteClient = remote;
 		StateSnapshot.Clear();
 		StateSnapshot.AddRange(ActiveStates);
 		foreach (RagdollState state in StateSnapshot)
 		{
+			if (roleLeftRemote) PromotePendingRemoteState(state, now);
 			PrunePredictedEventEchoes(state, now);
 			if (state.Player?.HealthController != null && state.Player.HealthController.IsAlive)
 			{
@@ -2687,6 +2695,34 @@ internal static partial class RagdollCoordinator
 		PendingPoseSnapshotStates.Remove(state);
 	}
 
+	/// <summary>
+	/// A state created while this client was remote waits for authority packets (start, impulses, settle) that a local-only session never
+	/// sends. Starts it as a local death would: own sequence, timers, no authority playback or queued authority events. A state a local
+	/// death already started (it has a start time) is left alone.
+	/// </summary>
+	private static void PromotePendingRemoteState(RagdollState state, float now)
+	{
+		if (state.StartReceived || state.DeathStartedAt > 0f) return;
+		state.DeathSequence = NextDeathSequence();
+		state.DynamicDuration = GetConfiguredDuration();
+		state.DeathStartedAt = now;
+		state.LifecycleExpiresAt = now + PendingLifetimeSeconds;
+		state.StartReceived = true;
+		state.SettlePending = false;
+		state.PendingPose = null;
+		PendingSettleStates.Remove(state);
+		DiscardPendingPoseSnapshotAssembly(state);
+		ClearAuthorityPlayback(state, advanceBarrier: false);
+		state.PendingPointImpulses.Clear();
+		state.PendingRadialImpulses.Clear();
+		state.PendingShadowForces.Clear();
+		state.PendingShadowWakes.Clear();
+		state.PredictedPointImpulses.Clear();
+		state.PredictedRadialImpulses.Clear();
+		state.PredictedShadowForces.Clear();
+		if (state.Corpse != null && state.Ragdoll != null) ShadowRagdollWorld.BindDragDeathIdentity(state.Corpse, state.Ragdoll, state.DeathSequence);
+	}
+
 	private static int ApplyRadialImpulse(RagdollState state, Vector3 origin, float radius, float force)
 	{
 		if (state == null || !IsFinite(origin) || !IsFinite(radius) || !IsFinite(force) || radius <= 0f || force <= 0f)
@@ -3088,6 +3124,12 @@ internal static partial class RagdollCoordinator
 		if (player == null || !StatesByProfile.TryGetValue(player.ProfileId, out RagdollState state)) return;
 		state.InitialExplosionEvent = Rupture.Impacts.ExplosionEventScope.SequenceFor(center);
 		state.InitialExplosionImpactPending = state.InitialExplosionEvent != 0;
+	}
+
+	/// <summary>Drops the pending "initial" projectile impact of a death whose lethal shot has already passed (a local-only client reconstructs the death after the shot), so the next corpse hit is treated as post-mortem.</summary>
+	internal static void ClearInitialProjectileImpact(Player player)
+	{
+		if (player != null && StatesByProfile.TryGetValue(player.ProfileId, out RagdollState state)) state.InitialProjectileImpactPending = false;
 	}
 
 	private static bool ConsumeInitialExplosionImpact(RagdollState state)
