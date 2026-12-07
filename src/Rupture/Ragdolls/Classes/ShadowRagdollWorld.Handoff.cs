@@ -530,7 +530,7 @@ internal static partial class ShadowRagdollWorld
 		foreach (ShadowBody body in rig.Bodies)
 		{
 			if (ReferenceEquals(body, rig.WeaponBody)) continue;
-			BodiesByNative[body.Native] = body;
+			BindNative(body);
 			body.NativeHandedOff = true;
 			for (int supportIndex = 0; supportIndex < body.NativeSupportCount; supportIndex++)
 				PhysicsExtensions.UpdateController.UnsupportRigidbody(body.Native);
@@ -596,8 +596,7 @@ internal static partial class ShadowRagdollWorld
 			if (!ReferenceEquals(body?.Native, null))
 			{
 				rig.BodiesByNative.Remove(body.Native);
-				if (BodiesByNative.TryGetValue(body.Native, out ShadowBody current) && ReferenceEquals(current, body))
-					BodiesByNative.Remove(body.Native);
+				UnbindNative(body);
 			}
 			rig.Bodies.RemoveAt(index);
 		}

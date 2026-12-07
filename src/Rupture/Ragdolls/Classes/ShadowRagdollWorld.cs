@@ -301,6 +301,8 @@ internal static partial class ShadowRagdollWorld
 	private static readonly Dictionary<EFT.Interactive.CorpseRagdoll, ShadowRig> RigsByRagdoll = new Dictionary<EFT.Interactive.CorpseRagdoll, ShadowRig>();
 	private static readonly Dictionary<Corpse, ShadowRig> RigsByCorpse = new Dictionary<Corpse, ShadowRig>();
 	private static readonly Dictionary<Rigidbody, ShadowBody> BodiesByNative = new Dictionary<Rigidbody, ShadowBody>();
+	/// <summary>Bumped on every <see cref="BodiesByNative"/> change through <see cref="BindNative"/>, <see cref="UnbindNative"/> and the raid reset, so <see cref="_corpseHitResolution"/> never outlives the bindings it was resolved from.</summary>
+	private static int _bodiesByNativeVersion;
 	private static readonly Dictionary<string, PendingColliderDisable> PendingColliderDisables =
 		new Dictionary<string, PendingColliderDisable>(StringComparer.Ordinal);
 	private static readonly HashSet<string> FailedColliderDisableProfiles = new HashSet<string>(StringComparer.Ordinal);
@@ -1037,6 +1039,7 @@ internal static partial class ShadowRagdollWorld
 		RigsByRagdoll.Clear();
 		RigsByCorpse.Clear();
 		BodiesByNative.Clear();
+		_bodiesByNativeVersion++;
 		PendingColliderDisables.Clear();
 		FailedColliderDisableProfiles.Clear();
 		ExternalPhysicsBackendLoader.ResetRaid();
@@ -1392,6 +1395,11 @@ internal static partial class ShadowRagdollWorld
 		return string.Equals(bodyPath, WeaponPath, StringComparison.Ordinal);
 	}
 
+	/// <summary>
+	/// Resolves the corpse that owns <paramref name="hitCollider"/> when no <see cref="Corpse"/> component sits above it.
+	/// Every forward hit on the environment or a living player reaches this from up to three callers, so it is a lookup in
+	/// <see cref="BodiesByNative"/> (every body of every committed rig) memoized per frame, not a walk over every rig's colliders.
+	/// </summary>
 	internal static bool TryResolveHitCorpse(Collider hitCollider, out Corpse corpse)
 	{
 		corpse = null;
@@ -1399,15 +1407,68 @@ internal static partial class ShadowRagdollWorld
 		{
 			return false;
 		}
-		foreach (ShadowRig rig in Rigs)
+		ref CorpseHitResolution memo = ref _corpseHitResolution;
+		int frame = Time.frameCount;
+		if (memo.Frame == frame && memo.Version == _bodiesByNativeVersion && ReferenceEquals(memo.Collider, hitCollider))
 		{
-			if (rig?.Corpse != null && TryResolveHitShadowBody(rig, hitCollider, allowNearest: false, out _))
+			corpse = memo.Corpse;
+			return corpse != null;
+		}
+		corpse = ResolveHitCorpse(hitCollider);
+		memo = new CorpseHitResolution { Collider = hitCollider, Corpse = corpse, Frame = frame, Version = _bodiesByNativeVersion };
+		return corpse != null;
+	}
+
+	private static Corpse ResolveHitCorpse(Collider hitCollider)
+	{
+		// A collider a shot can hit is enabled, so one under a bone always reports a rigidbody; static geometry never belongs to a rig.
+		Rigidbody attached = hitCollider.attachedRigidbody;
+		if (attached == null)
+		{
+			return null;
+		}
+		if (BodiesByNative.TryGetValue(attached, out ShadowBody body))
+		{
+			return GetRegisteredCorpse(body);
+		}
+		// A collider on a foreign rigidbody nested under a bone belongs to the nearest bone body above it.
+		for (Transform ancestor = attached.transform.parent; ancestor != null; ancestor = ancestor.parent)
+		{
+			if (ancestor.TryGetComponent(out Rigidbody ancestorBody) && BodiesByNative.TryGetValue(ancestorBody, out body) && body.CountsForSleep)
 			{
-				corpse = rig.Corpse;
-				return true;
+				return GetRegisteredCorpse(body);
 			}
 		}
-		return false;
+		return null;
+	}
+
+	/// <summary>The corpse of <paramref name="body"/>'s rig while that rig is registered and the body still has a simulation proxy; otherwise null.</summary>
+	private static Corpse GetRegisteredCorpse(ShadowBody body)
+	{
+		ShadowRig rig = body.Rig;
+		if (body.Proxy == null || rig?.Corpse == null)
+		{
+			return null;
+		}
+		return RigsByCorpse.TryGetValue(rig.Corpse, out ShadowRig registered) && ReferenceEquals(registered, rig) ? rig.Corpse : null;
+	}
+
+	/// <summary>Binds a committed body's native rigidbody for force redirection and hit resolution.</summary>
+	private static void BindNative(ShadowBody body)
+	{
+		BodiesByNative[body.Native] = body;
+		_bodiesByNativeVersion++;
+	}
+
+	/// <summary>Removes <paramref name="body"/>'s native binding when it still owns it; a rebound rigidbody keeps its newer body.</summary>
+	private static void UnbindNative(ShadowBody body)
+	{
+		if (ReferenceEquals(body?.Native, null) || !BodiesByNative.TryGetValue(body.Native, out ShadowBody current) || !ReferenceEquals(current, body))
+		{
+			return;
+		}
+		BodiesByNative.Remove(body.Native);
+		_bodiesByNativeVersion++;
 	}
 
 	internal static bool TryGetHitBodyPath(Corpse corpse, Collider hitCollider, out string bodyPath)
@@ -1744,6 +1805,17 @@ internal static partial class ShadowRagdollWorld
 
 	private static HitResolution _exactHitResolution;
 	private static HitResolution _nearestHitResolution;
+
+	/// <summary>Memo of one <see cref="TryResolveHitCorpse"/> result: a shot resolves the same collider from the shot prefix, the exit spatter and the impulse processor.</summary>
+	private struct CorpseHitResolution
+	{
+		internal Collider Collider;
+		internal Corpse Corpse;
+		internal int Frame;
+		internal int Version;
+	}
+
+	private static CorpseHitResolution _corpseHitResolution;
 
 	private static bool TryResolveHitShadowBody(ShadowRig rig, Collider hitCollider, bool allowNearest, out ShadowBody resolvedBody)
 	{
@@ -2288,7 +2360,7 @@ internal static partial class ShadowRagdollWorld
 			body.Proxy.angularVelocity = body.NativeAngularVelocity;
 			body.Proxy.WakeUp();
 
-			BodiesByNative[body.Native] = body;
+			BindNative(body);
 			body.NativeHandedOff = true;
 			for (int supportIndex = 0; supportIndex < body.NativeSupportCount; supportIndex++)
 			{
@@ -2332,8 +2404,7 @@ internal static partial class ShadowRagdollWorld
 		if (!ReferenceEquals(weapon.Native, null))
 		{
 			rig.BodiesByNative.Remove(weapon.Native);
-			if (BodiesByNative.TryGetValue(weapon.Native, out ShadowBody current) && ReferenceEquals(current, weapon))
-				BodiesByNative.Remove(weapon.Native);
+			UnbindNative(weapon);
 		}
 		weapon.NativeTransform = null;
 		weapon.NativeHandedOff = false;
@@ -3335,7 +3406,7 @@ internal static partial class ShadowRagdollWorld
 			rig.Committed = true;
 			foreach (ShadowBody body in rig.Bodies)
 			{
-				BodiesByNative[body.Native] = body;
+				BindNative(body);
 				LethalImpulseExperiment.CaptureAdmissionMotion(ragdoll, body.Native, body.NativeVelocity, body.NativeAngularVelocity);
 				body.NativeHandedOff = true;
 				for (int supportIndex = 0; supportIndex < body.NativeSupportCount; supportIndex++)
@@ -4755,10 +4826,7 @@ internal static partial class ShadowRagdollWorld
 		}
 		foreach (ShadowBody body in rig.Bodies)
 		{
-			if (!ReferenceEquals(body.Native, null) && BodiesByNative.TryGetValue(body.Native, out ShadowBody current) && ReferenceEquals(current, body))
-			{
-				BodiesByNative.Remove(body.Native);
-			}
+			UnbindNative(body);
 		}
 		LethalImpulseExperiment.End(rig.NativeRagdoll, "rig-destroyed");
 		if (rig.Root != null)
